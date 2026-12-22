@@ -137,6 +137,48 @@ def library():
     run(folder / "use")
 
 
+SPREAD = """
+declare <4 x i32> @llvm.fshr.v4i32(<4 x i32>, <4 x i32>, <4 x i32>)
+declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
+define void @mix(ptr %p, i32 %by) {
+  %a = alloca [2 x <4 x i32>], align 32
+  call void @llvm.memcpy.p0.p0.i64(ptr align 32 %a, ptr align 4 %p, i64 32, i1 false)
+  %x = load <4 x i32>, ptr %a
+  %q = getelementptr i8, ptr %a, i64 16
+  %y = load <4 x i32>, ptr %q
+  %i = insertelement <4 x i32> poison, i32 16, i32 0
+  %s = shufflevector <4 x i32> %i, <4 x i32> poison, <4 x i32> zeroinitializer
+  %m = and <4 x i32> %s, <i32 31, i32 31, i32 31, i32 31>
+  %r = call <4 x i32> @llvm.fshr.v4i32(<4 x i32> %x, <4 x i32> %x, <4 x i32> %m)
+  %j = insertelement <4 x i32> poison, i32 %by, i32 0
+  %t = shufflevector <4 x i32> %j, <4 x i32> poison, <4 x i32> zeroinitializer
+  %n = and <4 x i32> %t, <i32 31, i32 31, i32 31, i32 31>
+  %u = call <4 x i32> @llvm.fshr.v4i32(<4 x i32> %y, <4 x i32> %y, <4 x i32> %n)
+  %v = add <4 x i32> %r, %u
+  store <4 x i32> %v, ptr %p
+  ret void
+}
+"""
+
+
+def spread():
+    """A rotate by a number spread to every lane by instructions, and one by a number not known."""
+    name = folder / "spread"
+    Path(f"{name}.ll").write_text(SPREAD)
+    (folder / "spread-main.c").write_text(
+        '#include <stdio.h>\nvoid mix(unsigned *, int);\nint main(void) {\n  for (int by = 0; by < 40; by += 7) {\n'
+        '    unsigned p[8];\n    for (int k = 0; k < 8; k++) p[k] = 0x9e3779b9u * (k + 1) + by;\n'
+        '    mix(p, by);\n    printf("%08x %08x %08x %08x\\n", p[0], p[1], p[2], p[3]);\n  }\n}\n')
+    run(tool, "-O2", f"{name}.ll", "-o", f"{name}.o")
+    run(clang, "-O2", "-c", f"{name}.ll", "-o", f"{name}-llvm.o")
+    run(clang, folder / "spread-main.c", f"{name}.o", "-o", f"{name}.got")
+    run(clang, folder / "spread-main.c", f"{name}-llvm.o", "-o", f"{name}.want")
+    assert run(f"{name}.got") == run(f"{name}.want")
+    if not arm:
+        code = run(llvm / "llvm-objdump", "-d", f"{name}.o")
+        assert re.search(r"psrld\s+\$0x10", code) and "0xffffffffffffffe0" not in code, code
+
+
 def refused(ir, why):
     r = subprocess.run([tool, "-", "-o", folder / "refused.o"], input=ir, capture_output=True, text=True)
     assert r.returncode == 1 and why in r.stderr, r.stderr
@@ -149,6 +191,7 @@ MANY = "{ " + ", ".join(["i64"] * 9) + " }"
 REALS = "{ " + ", ".join(["double"] * (9 if arm else 3)) + " }"
 jobs = {"library": (library,),
         "several results": (several,),
+        "a rotate by a number spread to every lane": (spread,),
         "refuses more results than registers": (refused, f"define {MANY} @f() {{\n ret {MANY} zeroinitializer\n}}\n", "result of more values"),
         "refuses more floating results than registers": (refused, f"define {REALS} @f() {{\n ret {REALS} zeroinitializer\n}}\n", "result of more values"),
         "refuses text that is no IR": (refused, "nonsense", "expected top-level entity"),
