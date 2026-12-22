@@ -191,6 +191,8 @@ fn ends-slot(s: ref[held::State], n: ref[held::Node]) -> bool = to::on-stack?(s.
 # Its loads and stores need no alignment here, so then neither does it, and room
 # aligned to 16 is as good: room aligned more is found by masking an address,
 # which leaves nothing to take apart or to hold in registers.
+# This holds while no access needs more than 16: with vectors of 256 bits, an aligned
+# access to room held at 16 would fault, and the limit must be their alignment.
 fn unseen?(v: ref[llvm::LLVMOpaqueValue], depth: i64) -> bool {
   bind { var u = llvm::LLVMGetFirstUse(v); var r = depth < 4; } {
     while(r and not(llvm::no-use?(u))) {
