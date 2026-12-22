@@ -176,6 +176,17 @@ rule smul-overflow(x, y) when small(x) =>
   a = extended(x, width(x)) ; b = extended(y, width(x)) ; p = MUL(a, b) ;
   {trim(p, width(x)), OR(MULO(a, b, 64, 1), ICMP(extended(p, width(x)), p, 1))}
 
+# Of vectors, by what shows in each lane: a carry in the sum, a sign in the two that made
+# it, and of a product, that it is another in lanes twice as wide.
+form both(r: value, over: value, t: type): value => insertvalue:t(insertvalue:t(0 as t, r, 0), over, 1)
+rule uadd-overflow(x, y) when vector(x) => r = add(x, y) ; both(r, icmp(r, x, ult), out)
+rule usub-overflow(x, y) when vector(x) => both(sub(x, y), icmp(x, y, ult), out)
+rule sadd-overflow(x, y) when vector(x) => r = add(x, y) ; both(r, icmp(and(xor(x, r), xor(y, r)), 0, slt), out)
+rule ssub-overflow(x, y) when vector(x) => r = sub(x, y) ; both(r, icmp(and(xor(x, y), xor(x, r)), 0, slt), out)
+rule [o E in umul-overflow zext, smul-overflow sext] : o(x, y) when vector(x) =>
+  p = mul(E:ints(x, width(x) * 2)(x), E:ints(x, width(x) * 2)(y)) ; r = trunc:x(p) ;
+  both(r, icmp(E:ints(x, width(x) * 2)(r), p, ne), out)
+
 # Of two words: a carry shows in the sum, and a sign in the two that made it.
 form sum-changed(x, y, r) => AND(XOR(negative(x), negative(r)), XOR(XOR(negative(x), negative(y)), 1))
 form difference-changed(x, y, r) => AND(XOR(negative(x), negative(r)), XOR(negative(x), negative(y)))

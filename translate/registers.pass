@@ -23,10 +23,16 @@ const UNUSED = 128;      # one that nothing compiled here uses, or knows the sta
 fn vector?(kind: i64) -> bool = kind == VECTOR or kind == LOW-VECTOR;
 fn general?(kind: i64) -> bool = kind == GENERAL or kind == WITH-HALVES;
 
+# A number the instruction holds. Each letter is for a range, which the assembler
+# checks when it is given the number.
+fn constant-only?(code: String) -> bool = code == "n" or code == "I" or code == "J" or code == "K" or code == "L" or code == "M" or code == "N"
+  or (target::x64?() and (code == "O" or code == "e" or code == "Z"));
+
 # What the letters between an operand's `=` and the next comma allow it, or -1.
 fn kind-said(code: String) -> i64 = choose {
   code == "r" => GENERAL;
   code == "s" or code == "i" or code == "S" => NO-REGISTER;
+  constant-only?(code) => NO-REGISTER;
   target::x64?() => choose {
     code == "q" => GENERAL;
     code == "Q" => WITH-HALVES;
