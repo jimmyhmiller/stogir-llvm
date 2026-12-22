@@ -160,7 +160,8 @@ record State {
   makers: list[Node];        # what gave the operands of the operation in hand (made-by?)
   layout: ref[llvm::LLVMOpaqueTargetData] = llvm::LLVMGetModuleDataLayout(module);
   context: ref[llvm::LLVMOpaqueContext] = llvm::LLVMGetModuleContext(module);
-  faults: list[String];
+  faults: list[String];   # the first of each kind with what it is of, the rest with only their kind
+  kinds: list[String];
   # LLVM's types by address, and those made here by what they are.
   types: list[Type];
   fields: list[Field];
@@ -738,7 +739,11 @@ fn packed-lanes(s: ref[State], t: u32, from: mut[list[Held]]) -> Held {
 # ---------------------------------------------------------------- what has no translation
 
 # `v` has none, and `why`. All of a module's are noted, and nothing is compiled.
-fn fault!(s: ref[State], why: String, v: ref[llvm::LLVMOpaqueValue]) -> void { push!(borrow(s.faults), llvm::described(why, v)); }
+# LLVM goes through the whole module to say what a value is: a module can have thousands of one kind.
+fn fault!(s: ref[State], why: String, v: ref[llvm::LLVMOpaqueValue]) -> void {
+  if(any k in range(0, len(s.kinds)) : s.kinds[k] == why, push!(borrow(s.faults), why),
+     do { push!(borrow(s.kinds), why); push!(borrow(s.faults), llvm::described(why, v)); });
+}
 fn unhandled(s: ref[State], n: ref[Node]) -> Held {
   if(ops::LANEWISE[n.op] and (vector(s, n.type) or (n.count > 0 and vector(s, operand-type(s, n, 0)))),
      lane-by-lane(s, n), if(aside::may?(s, n.inst), aside::called(s, n.inst),
@@ -747,7 +752,7 @@ fn unhandled(s: ref[State], n: ref[Node]) -> Held {
 
 # Give back all that reading a module took; the unit it made is given back by itself.
 fn release!(s: mut[State]) -> void {
-  free!(borrow(s.faults)); free!(borrow(s.types)); free!(borrow(s.fields)); free!(borrow(s.type-slots));
+  free!(borrow(s.faults)); free!(borrow(s.kinds)); free!(borrow(s.types)); free!(borrow(s.fields)); free!(borrow(s.type-slots));
   free!(borrow(s.words)); free!(borrow(s.value-slots)); free!(borrow(s.block-slots)); free!(borrow(s.symbol-slots));
   free!(borrow(s.fact-slots));
   free!(borrow(s.sections)); free!(borrow(s.thread-variables)); free!(borrow(s.routines));

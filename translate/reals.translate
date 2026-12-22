@@ -60,6 +60,23 @@ rule copysign(x, y) when native-real(out) =>
   bitcast:out(xor(from, and(xor(from, to), sign-of(x))))
 rule copysign(x, y) when real   => or(and(x as bits-of(x), sub(sign-of(x), 1)), and(y as bits-of(x), sign-of(x))) as out
 
+# Which of ten kinds a real is of, by its bits: `k` has a bit for each asked for. They are
+# a signalling NaN, a quiet one, and then from the least to the greatest: an infinity, normal,
+# subnormal and zero below, and the same above from zero on. So all but a NaN are in pairs.
+form fraction(t: type): number  => if width(t) == 16 then 10 else if width(t) == 32 then 23 else if width(t) == 64 then 52 else 112
+form infinite(t: type): value   => sub(sign-of(t), shl(1 as bits-of(t), fraction(t)))
+form asked-for(k: number, below: number, above: number, negative: value): value =>
+  select(negative, ((k >> below) & 1) as int(1), ((k >> above) & 1) as int(1))
+rule is-fpclass(x, const k) when real(x) =>
+  all = bitcast:bits-of(x)(x) ; least = shl(1 as bits-of(x), fraction(x)) ; most = infinite(x) ;
+  size = and(all, sub(sign-of(x), 1)) ; negative = icmp(all, 0, slt) ;
+  quiet = or(most, shl(1 as bits-of(x), fraction(x) - 1)) ;
+  nan = or(and(icmp(size, quiet, uge), ((k >> 1) & 1) as int(1)), and(and(icmp(size, most, ugt), icmp(size, quiet, ult)), (k & 1) as int(1))) ;
+  zero = and(icmp(size, 0, eq), asked-for(k, 5, 6, negative)) ;
+  subnormal = and(and(icmp(size, 0, ne), icmp(size, least, ult)), asked-for(k, 4, 7, negative)) ;
+  normal = and(and(icmp(size, least, uge), icmp(size, most, ult)), asked-for(k, 3, 8, negative)) ;
+  or(or(nan, zero), or(or(subnormal, normal), and(icmp(size, most, eq), asked-for(k, 2, 9, negative))))
+
 rule sqrt(x) when native-real(out) => FSQRT(x)
 # To even, up, down, toward zero, away from zero; the mode is never changed, so
 # what asks for the current one has the first.

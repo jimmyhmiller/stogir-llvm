@@ -58,13 +58,14 @@
             (llvm/LLVMReplaceAllUsesWith address
               (llvm/LLVMConstIntToPtr (llvm/LLVMConstInt word (cast u64 (+ k 1)) (: 0 i32)) (llvm/LLVMTypeOf address)))))))))
 
-;;; A private variable that nothing names has no symbol either, so nobody can tell
-;;; that it is gone. Zig leaves tables of jumps it made in another way.
+;;; A variable of this module alone that nothing names is one that nobody can tell
+;;; is gone. Zig leaves tables of jumps it made in another way.
 (defn drop-unused! [(m (ptr llvm/LLVMOpaqueModule))] (-> void)
   (let [(mut g) (llvm/LLVMGetFirstGlobal m)]
     (while (not (llvm/nothing? g))
       (let [next (llvm/LLVMGetNextGlobal g)]
-        (when (and (= (llvm/LLVMGetLinkage g) llvm/LLVMPrivateLinkage) (llvm/no-use? (llvm/LLVMGetFirstUse g))
+        (when (and (or (= (llvm/LLVMGetLinkage g) llvm/LLVMPrivateLinkage) (= (llvm/LLVMGetLinkage g) llvm/LLVMInternalLinkage))
+                   (llvm/no-use? (llvm/LLVMGetFirstUse g))
                    (= (len (llvm/section-text g)) 0))
           (llvm/LLVMDeleteGlobal g))
         (set! g next)))))

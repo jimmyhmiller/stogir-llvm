@@ -280,7 +280,7 @@ fn call-with(s: ref[held::State], i: ref[llvm::LLVMOpaqueValue], callee: ref[llv
     when(room != held::NO-WORD) { calls::plainly!(borrow(c), room); };
     when(bridged and not(function?(llvm::LLVMGetCalledValue(i)))) { calls::plainly!(borrow(c), held::word(s, held::value(s, llvm::LLVMGetCalledValue(i)))); };
     for k in range(0, as[i64](llvm::LLVMGetNumArgOperands(i))) {
-      bind { given = held::value(s, llvm::LLVMGetOperand(i, as[u32](k))); } { bind { t = passed-as(s, given.type, not(bridged) and ours-alone?(callee)); x = if(t == given.type, given, held::apply1(s, ops::BITCAST, t, given, 0)); } {
+      bind { given = held::value(s, llvm::LLVMGetOperand(i, as[u32](k))); } { bind { t = if(bridged, given.type, passed-as(s, given.type, callee)); x = if(t == given.type, given, held::apply1(s, ops::BITCAST, t, given, 0)); } {
         if(bridged, calls::pass!(s, borrow(c), x, false, 0), if(call-attribute?(i, s.numbers.attributes.byval, k + 1), do {
           bind { of = llvm::LLVMGetCallSiteEnumAttribute(i, as[u32](k + 1), s.numbers.attributes.byval);
                  aligned = llvm::LLVMGetCallSiteEnumAttribute(i, as[u32](k + 1), s.numbers.attributes.align); } {
@@ -505,12 +505,13 @@ fn false?(x: ref[llvm::LLVMOpaqueValue]) -> bool = llvm::LLVMGetValueKind(x) == 
 # arguments are passed is ours to say.
 fn ours-alone?(f: ref[llvm::LLVMOpaqueValue]) -> bool = function?(f) and local?(f) and only-called?(f);
 # A vector of bits is in no register for arguments: such a function has it as an integer.
-fn passed-as(s: ref[held::State], t: u32, ours: bool) -> u32 = if(ours and held::mask(s, t), held::int(s, held::held-bits(s, t)), t);
+# Few arguments are one, so that is asked first: the callee's every use says the rest.
+fn passed-as(s: ref[held::State], t: u32, to: ref[llvm::LLVMOpaqueValue]) -> u32 = if(held::mask(s, t) and ours-alone?(to), held::int(s, held::held-bits(s, t)), t);
 
 fn parameters!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue]) -> void {
   for i in range(0, as[i64](llvm::LLVMCountParams(f))) {
     bind { a = llvm::LLVMGetParam(f, as[u32](i)); var all = list[u32]; } {
-      bind { t = passed-as(s, held::llvm-type(s, llvm::LLVMTypeOf(a)), ours-alone?(f)); sign = attribute?(f, s.numbers.attributes.signext, i + 1); } {
+      bind { t = passed-as(s, held::llvm-type(s, llvm::LLVMTypeOf(a)), f); sign = attribute?(f, s.numbers.attributes.signext, i + 1); } {
         unless(calls::passable?(s, t)) { held::fault!(s, "parameter", a); };
         if(attribute?(f, s.numbers.attributes.byval, i + 1),
            push!(borrow(all), to::arg(s.h, cop::T-I64, calls::copy-flags(s, llvm::LLVMGetEnumAttributeAtIndex(f, as[u32](i + 1), s.numbers.attributes.byval),

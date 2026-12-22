@@ -113,6 +113,7 @@ op umul-overflow "llvm.umul.with.overflow" (x, y)
 op sqrt "llvm.sqrt" (x) : x lanewise
 op fabs "llvm.fabs" (x) : x lanewise
 op copysign "llvm.copysign" (x, y) : x lanewise
+op is-fpclass "llvm.is.fpclass" (x, k) : truth lanewise
 op fma "llvm.fma" (x, y, z) : x lanewise
 op fmuladd "llvm.fmuladd" (x, y, z) : x lanewise
 op minnum "llvm.minnum" (x, y) : x lanewise
