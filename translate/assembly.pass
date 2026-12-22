@@ -250,10 +250,18 @@ fn written!(s: ref[held::State], input: ref[Site], template: String, all: mut[li
 fn operand-written!(s: ref[held::State], input: ref[Site], all: mut[list[Operand]], k: i64, how: i64, out: mut[list[u8]]) -> void {
   if(k >= len(all) or all[k].role == WRITTEN, held::fault!(s, "text of assembly", input.at), bind { o = element(borrow(all), k); } { choose {
     o.way => do { label!(s, "sg_way_", borrow(out)); text::add-number!(borrow(out), k); };
-    o.kind == registers::NO-REGISTER and held::known?(s, o.value) => text::add-number!(borrow(out), held::known(s, o.value));
-    o.kind == registers::NO-REGISTER => do { unless(to::elf?(s.h)) { text::add!(borrow(out), "_"); }; text::add!(borrow(out), SYMBOL-NAME); text::add-number!(borrow(out), k); };
+    o.kind == registers::NO-REGISTER and held::known?(s, o.value) => do {
+      dollar!(input, o, how, borrow(out));
+      text::add-number!(borrow(out), if(how == 110, 0 - held::known(s, o.value), held::known(s, o.value)));
+    };
+    o.kind == registers::NO-REGISTER => do { dollar!(input, o, how, borrow(out)); unless(to::elf?(s.h)) { text::add!(borrow(out), "_"); }; text::add!(borrow(out), SYMBOL-NAME); text::add-number!(borrow(out), k); };
     else => registers::written!(o.register, how, held::lanes-wide(s, o.type), text::signed?(input.callee) and target::x64?(), borrow(out));
   }; });
+}
+# AT&T's way of writing x86-64 has a `$` before what is itself the operand, and not what is there,
+# unless a letter asks for the bare number: `${1:c}`, `${1:P}`, and `${1:n}`, which is its negative.
+fn dollar!(input: ref[Site], o: ref[Operand], how: i64, out: mut[list[u8]]) -> void {
+  when(target::x64?() and text::signed?(input.callee) and not(o.memory) and how != 99 and how != 80 and how != 110) { push!(borrow(out), as[u8](36)); };
 }
 const SYMBOL-NAME = "sg_operand_";
 # A label the assembler keeps to itself.

@@ -26,7 +26,21 @@ noinline fn moved(x: u64) u64 {
     );
 }
 
+// A constant where its bare number is asked for, and its negative.
+noinline fn beside(x: *const [4]u64) u64 {
+    return if (builtin.cpu.arch == .aarch64) asm ("ldr %[r], [%[x], #%[k:c]]"
+        : [r] "=r" (-> u64),
+        : [x] "r" (x),
+          [k] "i" (@as(u64, 16)),
+        : .{ .memory = true }) else asm ("movq %[k:c](%[x]), %[r]\n subq $%[k:n], %[r]"
+        : [r] "=&r" (-> u64),
+        : [x] "r" (x),
+          [k] "i" (@as(u64, 16)),
+        : .{ .memory = true }) - 16;
+}
+
 pub export fn main() c_int {
+    _ = printf("beside: %llx\n", beside(&.{ 5, 6, 0x1234567890, 8 }));
     var numbers = std.Random.DefaultPrng.init(3);
     const random = numbers.random();
     inline for (.{ u8, i8, u16, i16, u32, i32, u64, i64 }) |T| {

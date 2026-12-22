@@ -296,7 +296,7 @@ fn call-with(s: ref[held::State], i: ref[llvm::LLVMOpaqueValue], callee: ref[llv
     # to tell them apart, and the next in the register after.
     bind { pads = not(llvm::no-block?(unwind)); var at = list[i64]; } {
       when(pads) { set action = pad-action(s, landing-pad(unwind)); };
-      set action = expect-results!(s, t, borrow(c), borrow(at), pads, action);
+      set action = expect-results!(s, t, borrow(c), borrow(at), pads, llvm::LLVMGetInstructionCallConv(i) == foreign::CONVENTION-FAST, action);
       bind { direct = function?(callee); } {
         bind { # What is called may end by a call that wants another room for its
                # arguments, and the stack pointer is then not left where it was.
@@ -321,7 +321,8 @@ fn call-with(s: ref[held::State], i: ref[llvm::LLVMOpaqueValue], callee: ref[llv
     };
   };
 }
-fn expect-results!(s: ref[held::State], t: u32, c: mut[calls::Call], at: mut[list[i64]], pads: bool, how: i64) -> i64 {
+fn expect-results!(s: ref[held::State], t: u32, c: mut[calls::Call], at: mut[list[i64]], pads: bool, fast: bool, how: i64) -> i64 {
+  calls::held-back!(s, t, pads, fast);
   bind { var action = how; var integers = 0; } {
     when(pads) {
       push!(borrow(c.results), as[u8](cop::T-I64));
@@ -360,6 +361,7 @@ fn results(s: ref[held::State], t: u32, made: u32, at: mut[list[i64]], pads: boo
 fn returned!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue], i: ref[llvm::LLVMOpaqueValue]) -> void {
   if(llvm::LLVMGetNumOperands(i) == typed[i32](0), to::ret(s.h, held::NO-WORD),
      bind { x = held::value(s, llvm::LLVMGetOperand(i, typed[u32](0))); var c = calls::new-call(); } {
+       calls::held-back!(s, x.type, false, llvm::LLVMGetFunctionCallConv(f) == foreign::CONVENTION-FAST);
        calls::pass!(s, borrow(c), x, attribute?(f, s.numbers.attributes.signext, 0), 0);
        to::returns(s.h, len(c.args), calls::first-of(borrow(c.args)));
        calls::release!(borrow(c));

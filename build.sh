@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build out/stogir-llvm, out/libstogir_llvm.a and the shared library.
-# LLVM is the one `llvm-config` on PATH is of, or LLVM_CONFIG names; 21 or newer.
+# LLVM is the one `llvm-config` on PATH is of, or LLVM_CONFIG names; 23 or newer.
 set -euo pipefail
 cd "$(dirname "$0")"
 if [[ -n ${LLVM_CONFIG:-} ]]; then PATH="$(dirname "$LLVM_CONFIG"):$PATH"; export PATH; fi
