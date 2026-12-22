@@ -38,15 +38,20 @@ own signatures:
 2. **`LLVMRunPasses`**: with `STOGIR_OPTIMIZE=stogir` (the default), run only what
    is needed to be right. Coroutine lowering (`coro-early`, `coro-split`, `coro-cleanup`)
    and `always-inline` stay. Everything else is left to Stogir, which is where the
-   compile time is saved. With `STOGIR_OPTIMIZE=llvm`, pass it all through.
+   compile time is saved. The pass string and options skipped are remembered against
+   the module, for the fallback in step 3. With `STOGIR_OPTIMIZE=llvm`, pass it all through.
 3. **`LLVMTargetMachineEmitTo{File,MemoryBuffer}`** with `LLVMObjectFile`: take the
    triple, CPU and features from the machine (`LLVMGetTargetMachineTriple`,
    `...CPU`, `...FeatureString`), the level remembered in step 1, and compile with
    `stogir_llvm_compile_module`. That function changes the module, so it works on
    `LLVMCloneModule(module)`.
    - If Stogir refuses (x86_fp80, a stack protector, a triple it has no backend for),
-     call the real function on the original module, and say so on stderr when
-     `STOGIR_VERBOSE` is set. A refusal is never silent.
+     first run on the original module the passes step 2 skipped, with the pass string
+     and options remembered for it. Then call the real function on that module.
+     Otherwise an -O3 build would get LLVM's code generator on a module that was never
+     optimized.
+   - Every fallback says on stderr which function or module was refused and why. That
+     is the default, not only under `STOGIR_VERBOSE`. A refusal is never silent.
    - Assembly output (`LLVMAssemblyFile`) always goes to LLVM.
 
 Real functions are found with `dlsym(RTLD_NEXT, ...)` when preloaded, and through
