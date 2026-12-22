@@ -450,6 +450,25 @@ fn goes!(s: ref[held::State], i: ref[llvm::LLVMOpaqueValue]) -> void {
 
 # ---------------------------------------------------------------- a function
 
+# Whether `i` gives or takes a number nothing here holds, or something with one in it.
+fn unheld?(s: ref[held::State], i: ref[llvm::LLVMOpaqueValue]) -> bool =
+  held::nowhere?(s, held::llvm-type(s, llvm::LLVMTypeOf(i)))
+  or (any k in range(0, as[i64](llvm::LLVMGetNumOperands(i))) : held::nowhere?(s, held::llvm-type(s, llvm::LLVMTypeOf(llvm::LLVMGetOperand(i, as[u32](k))))));
+# Each instruction of `f` that `unheld?` is refused, and whether there was one.
+fn refused-numbers!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue]) -> bool {
+  bind { var any = false; var b = llvm::LLVMGetFirstBasicBlock(f); } {
+    while(not(llvm::no-block?(b))) {
+      bind { var i = llvm::LLVMGetFirstInstruction(b); } {
+        while(not(llvm::nothing?(i))) {
+          when(unheld?(s, i)) { held::fault!(s, "x87's number of 80 bits, x86_fp80", i); set any = true; };
+          set i = llvm::LLVMGetNextInstruction(i);
+        };
+      };
+      set b = llvm::LLVMGetNextBasicBlock(b);
+    };
+    any;
+  };
+}
 fn instruction!(s: ref[held::State], i: ref[llvm::LLVMOpaqueValue], code: i32) -> void {
   held::keep!(s, i, choose {
     code == llvm::LLVMPHI => merged(s, i);
@@ -638,8 +657,11 @@ fn flag(x: bool) -> i32 = if(x, typed[i32](1), typed[i32](0));
 fn function!(s: ref[held::State], d: ref[debug::Debug], f: ref[llvm::LLVMOpaqueValue], text: i64, kept: bool) -> void {
   bind { symbol = held::symbols-get(s, llvm::address-of(f)); handler = personality(s, f); } {
     begin-function!(s, f, symbol);
-    when(s.variables and s.level >= 2) { debug::reads!(d, f); };
-    body!(s, d, f);
+    # Its body is not read when some of it has no translation that could be made.
+    unless(refused-numbers!(s, f)) {
+      when(s.variables and s.level >= 2) { debug::reads!(d, f); };
+      body!(s, d, f);
+    };
     to::show(s.h);
     bind { own-debug = not(md::none?(d.unit)) and s.level < 2; } {
       when(own-debug and s.variables) { debug::prepare!(d, s, f); };

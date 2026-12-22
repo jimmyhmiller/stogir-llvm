@@ -1,0 +1,62 @@
+;;; A function `available_externally` has its body here to be put in place where it is
+;;; called, and the same function is defined elsewhere: Blood gives each shard its small
+;;; helpers so. Its body is not compiled as a function of its own, so each such function
+;;; that is called here becomes a local copy, which its calls call, and the name is
+;;; declared again for whatever else uses it, so its address is still the other's. The
+;;; copy is the same function as the one elsewhere: calling it is calling that.
+(module stogir-llvm.copies)
+(import "coil.alloc" :use [malloc-allocator])
+(import "coil.arraylist" :use [ArrayList])
+(import "coil.string" :as str)
+(import "stogir-llvm.llvm" :as llvm)
+
+;;; Whether `u` is a call of `f` as a function of the type `f` has.
+(defn calls? [(u (ptr llvm/LLVMOpaqueValue)) (f (ptr llvm/LLVMOpaqueValue)) (t (ptr llvm/LLVMOpaqueType))] (-> bool)
+  (and (= (llvm/LLVMGetValueKind u) llvm/LLVMInstructionValueKind)
+       (or (= (llvm/LLVMGetInstructionOpcode u) llvm/LLVMCall) (= (llvm/LLVMGetInstructionOpcode u) llvm/LLVMInvoke))
+       (= (llvm/LLVMGetCalledValue u) f)
+       (= (llvm/LLVMGetCalledFunctionType u) t)))
+
+(defn called? [(f (ptr llvm/LLVMOpaqueValue))] (-> bool)
+  (let [t (llvm/LLVMGlobalGetValueType f) (mut u) (llvm/LLVMGetFirstUse f) (mut found) false]
+    (while (and (not found) (not (llvm/no-use? u)))
+      (when (calls? (llvm/LLVMGetUser u) f t) (set! found true))
+      (set! u (llvm/LLVMGetNextUse u)))
+    found))
+
+(defn copy! [(m (ptr llvm/LLVMOpaqueModule)) (f (ptr llvm/LLVMOpaqueValue))] (-> void)
+  (let [a (malloc-allocator)
+        name (llvm/name-text f)
+        t (llvm/LLVMGlobalGetValueType f)
+        (mut users) (ArrayList::new [(ptr llvm/LLVMOpaqueValue)] a)]
+    (defer (free! (mut users)))
+    (llvm/rename! f (str/format a "{}.stogir-copy" name))
+    (let [text (llvm/kept-name name)
+          other (llvm/LLVMAddFunction m text t)]
+      (llvm/forget text)
+      (llvm/LLVMSetFunctionCallConv other (llvm/LLVMGetFunctionCallConv f))
+      (llvm/LLVMReplaceAllUsesWith f other)
+      (let [(mut u) (llvm/LLVMGetFirstUse other)]
+        (while (not (llvm/no-use? u))
+          (let [user (llvm/LLVMGetUser u)]
+            (when (calls? user other t) (push! (mut users) user)))
+          (set! u (llvm/LLVMGetNextUse u))))
+      ; The callee is a call's last operand, and the one an invoke has last as well.
+      (for [user users]
+        (llvm/LLVMSetOperand user (cast u32 (- (llvm/LLVMGetNumOperands user) (: 1 i32))) f))
+      (llvm/LLVMSetLinkage f llvm/LLVMInternalLinkage)
+      (llvm/LLVMSetVisibility f llvm/LLVMDefaultVisibility)
+      (when (llvm/no-use? (llvm/LLVMGetFirstUse other)) (llvm/LLVMDeleteFunction other)))))
+
+(defn own! [(m (ptr llvm/LLVMOpaqueModule))] (-> void)
+  (let [a (malloc-allocator)
+        (mut all) (ArrayList::new [(ptr llvm/LLVMOpaqueValue)] a)
+        (mut f) (llvm/LLVMGetFirstFunction m)]
+    (defer (free! (mut all)))
+    (while (not (llvm/nothing? f))
+      (when (and (= (llvm/LLVMGetLinkage f) llvm/LLVMAvailableExternallyLinkage)
+                 (= (llvm/LLVMIsDeclaration f) (: 0 i32))
+                 (called? f))
+        (push! (mut all) f))
+      (set! f (llvm/LLVMGetNextFunction f)))
+    (for [g all] (copy! m g))))

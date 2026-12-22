@@ -153,7 +153,9 @@ jobs = {"library": (library,),
         "refuses more floating results than registers": (refused, f"define {REALS} @f() {{\n ret {REALS} zeroinitializer\n}}\n", "result of more values"),
         "refuses text that is no IR": (refused, "nonsense", "expected top-level entity"),
         "refuses another machine": (refused, f'target triple = "{other}"\n', "this build of Stogir is for"),
-        "refuses a stack protector": (refused, "define void @f() ssp {\n ret void\n}\n", "attribute of a function")}
+        "refuses a stack protector": (refused, "define void @f() ssp {\n ret void\n}\n", "attribute of a function"),
+        "refuses x87's numbers": (refused, "define void @f(ptr %p) {\n %x = load x86_fp80, ptr %p\n %y = fadd x86_fp80 %x, %x\n store x86_fp80 %y, ptr %p\n ret void\n}\n", "x86_fp80"),
+        "refuses records of x87's numbers": (refused, "define void @f(ptr %p, ptr %q) {\n %x = load { i64, x86_fp80 }, ptr %p\n store { i64, x86_fp80 } %x, ptr %q\n ret void\n}\n", "x86_fp80")}
 for source in sorted(programs.glob("*.c*")):
     for level, raw in [("0", True), ("2", True), ("2", False), ("3", True), ("s", True)]:
         jobs[f"{source.name} -O{level}{'' if raw else ' after LLVM'}"] = (c_like, source, level, raw)

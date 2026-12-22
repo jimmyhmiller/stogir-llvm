@@ -38,7 +38,7 @@
   LLVMAlloca LLVMLoad LLVMStore LLVMGetElementPtr LLVMTrunc LLVMZExt LLVMSExt LLVMPtrToInt LLVMPtrToAddr LLVMIntToPtr LLVMBitCast
   LLVMFPToUI LLVMFPToSI LLVMUIToFP LLVMSIToFP LLVMFPTrunc LLVMFPExt
   LLVMICmp LLVMFCmp LLVMPHI LLVMCall LLVMSelect LLVMFreeze LLVMExtractValue LLVMInsertValue
-  LLVMTypeIsSized LLVMBFloatTypeKind
+  LLVMTypeIsSized LLVMBFloatTypeKind LLVMX86_FP80TypeKind LLVMPPC_FP128TypeKind
   LLVMInvoke LLVMResume LLVMLandingPad LLVMIndirectBr LLVMCallBr LLVMAtomicRMW LLVMAtomicCmpXchg LLVMFence LLVMShuffleVector
   LLVMGetNormalDest LLVMGetUnwindDest LLVMIsCleanup LLVMGetNumClauses LLVMGetClause LLVMGetPersonalityFn
   LLVMGetAtomicRMWBinOp LLVMGetCmpXchgSuccessOrdering LLVMGetCmpXchgFailureOrdering LLVMIsAtomicSingleThread
@@ -55,7 +55,7 @@
   LLVMOpaqueBuilder LLVMAddFunction LLVMSetLinkage LLVMAppendBasicBlockInContext LLVMCreateBuilderInContext LLVMPositionBuilderAtEnd
   LLVMGetDataLayoutStr LLVMPrintTypeToString LLVMBuildCall2 LLVMBuildStore LLVMBuildExtractValue LLVMBuildStructGEP2 LLVMBuildRetVoid LLVMDisposeBuilder LLVMFunctionType LLVMVoidTypeInContext LLVMPointerTypeInContext LLVMAddTargetDependentFunctionAttr
   LLVMCreateEnumAttribute LLVMAddAttributeAtIndex LLVMGetCallSiteAttributeCount LLVMGetCallSiteAttributes LLVMAddCallSiteAttribute
-  LLVMModuleCreateWithNameInContext LLVMDisposeModule LLVMSetTarget LLVMSetDataLayout LLVMReplaceAllUsesWith LLVMDeleteFunction LLVMSetValueName2
+  LLVMModuleCreateWithNameInContext LLVMDisposeModule LLVMSetTarget LLVMSetDataLayout LLVMReplaceAllUsesWith LLVMDeleteFunction LLVMSetValueName2 LLVMSetOperand
   LLVMSetFunctionCallConv LLVMSetInstructionCallConv LLVMSetVisibility LLVMSetAlignment LLVMBuildLoad2 LLVMBuildAlloca LLVMBuildRet LLVMGetIntrinsicDeclaration
   LLVMGetFirstUse LLVMGetNextUse LLVMGetUser LLVMIsAInlineAsm LLVMHasPersonalityFn LLVMGetNumOperandBundles LLVMGetTailCallKind
   LLVMLookupIntrinsicID LLVMGetRawDataValues LLVMConstantDataArrayValueKind LLVMConstantDataVectorValueKind
@@ -195,6 +195,11 @@
         (= name "stack-protector-buffer-size") true
         ; The widest vector x86-64 code has in it, for LLVM to choose registers by.
         (= name "min-legal-vector-width") true
+        ; What these allow of real numbers, by whatever value, is only allowed: not doing it is right.
+        (or (= name "less-precise-fpmad") (= name "no-infs-fp-math") (= name "no-nans-fp-math")
+            (= name "unsafe-fp-math") (= name "no-signed-zeros-fp-math") (= name "approx-func-fp-math")) true
+        ; How large a frame LLVM warns of: a warning, which is not given.
+        (= name "warn-stack-size") true
         :else (or (= name "target-cpu") (= name "tune-cpu") (= name "target-features") (= name "no-builtins") (= name "alloc-family")
                   (= name "alloc-variant-zeroed") (= name "no-trapping-math"))))
 ;;; Mach-O has no list of what is called after the program: LLVM has a pass that says it

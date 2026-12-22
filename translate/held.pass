@@ -39,7 +39,8 @@ const K-OTHER = 8;
 # `width` is the bits of a scalar, or of each lane; `lanes` how many lanes, or
 # elements of an array; `element` the type of one. `words` is how many words
 # hold a value. `bytes` is how far apart two in memory are, `stored` how many
-# are written. `first` and `count` are its fields, if it is a record.
+# are written. `first` and `count` are its fields, if it is a record. `nowhere`
+# is whether it or a part of it is a number nothing here holds, x87's of 80 bits.
 record Type {
   kind: i64 = kind;
   width: i64 = width;
@@ -51,6 +52,7 @@ record Type {
   align: i64;
   first: i64;
   count: i64;
+  nowhere: bool;
 }
 construct Type as type-row(kind: i64, width: i64, lanes: i64, element: u32);
 record Field { type: u32; offset: i64; word: i64; }
@@ -339,6 +341,7 @@ fn add-shape!(s: ref[State], key: u64, kind: i64, w: i64, n: i64, element: u32) 
   bind { id = add-type!(s, type-row(kind, w, n, element)); } {
     size-row(type-of-number(s, id), if(kind == K-VECTOR, scalar-bytes(w * n), scalar-bytes(w)),
              max(1, doubled-from(min(16, if(kind == K-VECTOR, scalar-bytes(w * n), scalar-bytes(w))), 1)));
+    when(kind == K-VECTOR and nowhere?(s, element)) { bind { row = type-of-number(s, id); } { set row.nowhere = true; }; };
     types-set!(s, key, id);
     id;
   };
@@ -381,8 +384,14 @@ fn choose-type!(s: ref[State], t: ref[llvm::LLVMOpaqueType], k: i32) -> u32 { ch
   k == llvm::LLVMVectorTypeKind => vector-of(s, llvm-type(s, llvm::LLVMGetElementType(t)), as[i64](llvm::LLVMGetVectorSize(t)));
   k == llvm::LLVMArrayTypeKind => read-array!(s, t);
   k == llvm::LLVMStructTypeKind => read-record!(s, t);
+  k == llvm::LLVMX86_FP80TypeKind or k == llvm::LLVMPPC_FP128TypeKind => unheld(s, if(k == llvm::LLVMX86_FP80TypeKind, 80, 128));
   else => shaped(s, K-OTHER, 0, 0, VOID);
 }; }
+# A number nothing here holds, of `w` bits.
+fn unheld(s: ref[State], w: i64) -> u32 {
+  bind { id = shaped(s, K-OTHER, w, 0, VOID); row = type-of-number(s, id); } { set row.nowhere = true; id; };
+}
+fn nowhere?(s: ref[State], t: u32) -> bool = type-of-number(s, t).nowhere;
 fn read-sizes!(s: ref[State], id: u32, t: ref[llvm::LLVMOpaqueType]) -> u32 {
   bind { row = type-of-number(s, id); sized = llvm::LLVMTypeIsSized(t) != typed[i32](0); } {
     when(sized) {
@@ -395,7 +404,10 @@ fn read-sizes!(s: ref[State], id: u32, t: ref[llvm::LLVMOpaqueType]) -> u32 {
 }
 fn read-array!(s: ref[State], t: ref[llvm::LLVMOpaqueType]) -> u32 {
   bind { e = llvm-type(s, llvm::LLVMGetElementType(t)); } {
-    read-sizes!(s, add-type!(s, type-row(K-ARRAY, width(s, e), as[i64](llvm::LLVMGetArrayLength2(t)), e)), t);
+    bind { id = read-sizes!(s, add-type!(s, type-row(K-ARRAY, width(s, e), as[i64](llvm::LLVMGetArrayLength2(t)), e)), t); } {
+      bind { row = type-of-number(s, id); } { set row.nowhere = nowhere?(s, e); };
+      id;
+    };
   };
 }
 fn read-record!(s: ref[State], t: ref[llvm::LLVMOpaqueType]) -> u32 {
@@ -406,6 +418,7 @@ fn read-record!(s: ref[State], t: ref[llvm::LLVMOpaqueType]) -> u32 {
         push!(borrow(s.fields), make Field { type = types[i]; word = word;
                                              offset = as[i64](llvm::LLVMOffsetOfElement(s.layout, t, as[u32](i))); });
         set word = word + words(s, types[i]);
+        when(nowhere?(s, types[i])) { set row.nowhere = true; };
       };
       set row.first = first;
       set row.count = n;
