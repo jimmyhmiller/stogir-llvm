@@ -1,0 +1,48 @@
+;;; The library as C calls it: include/stogir_llvm.h.
+(module stogir-llvm.library)
+(import "coil.alloc" :use [malloc-allocator])
+(import "coil.cc" :as cc)
+(import "coil.primitive" :as primitive)
+(import "coil.string" :as str)
+(import "stogir-llvm.compile" :as compile)
+(import "stogir-llvm.llvm" :as llvm)
+
+;;; `StogirOptions` and `StogirObject` of the header.
+(defstruct Asked [(level i8) (ignore-stack-protector i8) (threads i32) (cpu (ptr i8)) (features (ptr i8))])
+(defstruct Given [(bytes (ptr u8)) (size u64) (error (ptr i8))])
+
+(extern free :cc (cc/NativeCc::C) [(ptr i8)] (-> void))
+
+(defn text [(p (ptr i8))] (-> String) (if (= p (primitive/cast (ptr i8) 0)) "" (str/from-cstr p)))
+(defn options [(o (ptr Asked))] (-> compile/Options)
+  (if (= o (primitive/cast (ptr Asked) 0))
+      (compile/Options :level #\2 :cpu "" :features "" :threads 1 :unprotected false)
+      (compile/Options :level (cast u8 (.level o)) :cpu (text (.cpu o)) :features (text (.features o))
+                       :threads (cast i64 (.threads o)) :unprotected (!= (.ignore-stack-protector o) (: 0 i8)))))
+(defn give! [(out (ptr Given)) (made compile/Object)] (-> i32)
+  (let [bad (> (len (.error made)) 0)]
+    (primitive/store! out (Given :bytes (.bytes made) :size (cast u64 (.size made))
+                                 :error (if bad (str/to-cstr (malloc-allocator) (.error made)) (primitive/cast (ptr i8) 0))))
+    (if bad 1 0)))
+
+(defn compile-module :cc (cc/NativeCc::C) [(m (ptr llvm/LLVMOpaqueModule)) (o (ptr Asked)) (out (ptr Given))] (-> i32)
+  (give! out (compile/compile! m (options o))))
+(defn compile-ir :cc (cc/NativeCc::C) [(ir (ptr i8)) (size u64) (o (ptr Asked)) (out (ptr Given))] (-> i32)
+  (let [context (llvm/LLVMContextCreate)
+        (mut m) (primitive/cast (ptr llvm/LLVMOpaqueModule) 0)
+        (mut message) (primitive/cast (ptr i8) 0)]
+    (defer (llvm/LLVMContextDispose context))
+    (if (!= (llvm/LLVMParseIRInContext context (llvm/LLVMCreateMemoryBufferWithMemoryRangeCopy ir size c"input") (mut m) (mut message)) 0)
+        (let [answer (give! out (compile/failed (text message)))]
+          (llvm/LLVMDisposeMessage message)
+          answer)
+        (let [answer (give! out (compile/compile! m (options o)))]
+          (llvm/LLVMDisposeModule m)
+          answer))))
+(defn object-free :cc (cc/NativeCc::C) [(o (ptr Given))] (-> void)
+  (free (primitive/cast (ptr i8) (.bytes o)))
+  (free (.error o))
+  (primitive/store! o (Given :bytes (primitive/cast (ptr u8) 0) :size (: 0 u64) :error (primitive/cast (ptr i8) 0))))
+(export-c [compile-module :as "stogir_llvm_compile_module"]
+          [compile-ir :as "stogir_llvm_compile_ir"]
+          [object-free :as "stogir_llvm_object_free"])

@@ -1,0 +1,77 @@
+;;; Jumps to a block whose address was taken: `indirectbr`. Before a module is
+;;; read each such address becomes a number, and each such jump a switch on it.
+;;; So a table of blocks is one of numbers. An address of a block that no jump of
+;;; its function goes to stays as it is, and has no translation.
+(module stogir-llvm.jumps)
+(import "coil.alloc" :use [malloc-allocator])
+(import "coil.arraylist" :use [ArrayList])
+(import "stogir-llvm.llvm" :as llvm)
+
+;;; Which of `blocks` is `b`, from 1, or 0 if none is.
+(defn number-of [(blocks (ptr (ArrayList (ptr llvm/LLVMOpaqueBasicBlock)))) (b (ptr llvm/LLVMOpaqueBasicBlock))] (-> i64)
+  (let [(mut found) 0]
+    (for [k (range 0 (len blocks))] (when (= (get blocks k) b) (set! found (+ k 1))))
+    found))
+
+(defn settle-function! [(m (ptr llvm/LLVMOpaqueModule)) (f (ptr llvm/LLVMOpaqueValue))] (-> void)
+  (let [a (malloc-allocator)
+        (mut jumps) (ArrayList::new [(ptr llvm/LLVMOpaqueValue)] a)
+        (mut blocks) (ArrayList::new [(ptr llvm/LLVMOpaqueBasicBlock)] a)
+        (mut b) (llvm/LLVMGetFirstBasicBlock f)]
+    (defer (free! (mut jumps)))
+    (defer (free! (mut blocks)))
+    (while (not (llvm/no-block? b))
+      (let [end (llvm/LLVMGetBasicBlockTerminator b)]
+        (when (= (llvm/LLVMGetInstructionOpcode end) llvm/LLVMIndirectBr)
+          (push! (mut jumps) end)
+          (for [k (range 0 (cast i64 (llvm/LLVMGetNumSuccessors end)))]
+            (let [to (llvm/LLVMGetSuccessor end (cast u32 k))]
+              (when (= (number-of (mut blocks) to) 0) (push! (mut blocks) to))))))
+      (set! b (llvm/LLVMGetNextBasicBlock b)))
+    (when (> (len jumps) 0)
+      (let [context (llvm/LLVMGetModuleContext m)
+            word (llvm/LLVMInt64TypeInContext context)
+            builder (llvm/LLVMCreateBuilderInContext context)
+            nowhere (llvm/LLVMAppendBasicBlockInContext context f (llvm/no-name))]
+        (defer (llvm/LLVMDisposeBuilder builder))
+        (llvm/LLVMPositionBuilderAtEnd builder nowhere)
+        (llvm/LLVMBuildUnreachable builder)
+        (for [jump jumps]
+          (llvm/LLVMPositionBuilderBefore builder jump)
+          (let [n (cast i64 (llvm/LLVMGetNumSuccessors jump))
+                at (llvm/LLVMBuildPtrToInt builder (llvm/LLVMGetOperand jump (: 0 u32)) word (llvm/no-name))
+                switch (llvm/LLVMBuildSwitch builder at nowhere (cast u32 n))
+                (mut more) (len blocks)
+                (mut met) (ArrayList::new [(ptr llvm/LLVMOpaqueBasicBlock)] a)]
+            (for [k (range 0 n)]
+              (let [to (llvm/LLVMGetSuccessor jump (cast u32 k))
+                    again (> (number-of (mut met) to) 0)]
+                ; A block that is named twice is come to twice, as its merges have it:
+                ; the second time by a number nothing has.
+                (when again (set! more (+ more 1)))
+                (llvm/LLVMAddCase switch (llvm/LLVMConstInt word (cast u64 (if again more (number-of (mut blocks) to))) (: 0 i32)) to)
+                (push! (mut met) to)))
+            (free! (mut met))
+            (llvm/LLVMInstructionEraseFromParent jump)))
+        (for [k (range 0 (len blocks))]
+          (let [address (llvm/LLVMBlockAddress f (get blocks k))]
+            (llvm/LLVMReplaceAllUsesWith address
+              (llvm/LLVMConstIntToPtr (llvm/LLVMConstInt word (cast u64 (+ k 1)) (: 0 i32)) (llvm/LLVMTypeOf address)))))))))
+
+;;; A private variable that nothing names has no symbol either, so nobody can tell
+;;; that it is gone. Zig leaves tables of jumps it made in another way.
+(defn drop-unused! [(m (ptr llvm/LLVMOpaqueModule))] (-> void)
+  (let [(mut g) (llvm/LLVMGetFirstGlobal m)]
+    (while (not (llvm/nothing? g))
+      (let [next (llvm/LLVMGetNextGlobal g)]
+        (when (and (= (llvm/LLVMGetLinkage g) llvm/LLVMPrivateLinkage) (llvm/no-use? (llvm/LLVMGetFirstUse g))
+                   (= (len (llvm/section-text g)) 0))
+          (llvm/LLVMDeleteGlobal g))
+        (set! g next)))))
+
+(defn settle! [(m (ptr llvm/LLVMOpaqueModule))] (-> void)
+  (drop-unused! m)
+  (let [(mut f) (llvm/LLVMGetFirstFunction m)]
+    (while (not (llvm/nothing? f))
+      (settle-function! m f)
+      (set! f (llvm/LLVMGetNextFunction f)))))

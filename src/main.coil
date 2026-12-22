@@ -1,0 +1,72 @@
+;;; stogir-llvm: LLVM bitcode or textual IR in, an object file out.
+(module stogir-llvm.main)
+(import "coil.alloc" :use [malloc-allocator])
+(import "coil.fs" :as fs)
+(import "coil.os" :as os)
+(import "coil.primitive" :as primitive)
+(import "coil.slice" :as slice)
+(import "coil.string" :as str :use [format])
+(import "coil.time" :use [Instant Duration])
+(import "stogir-llvm.compile" :as compile)
+(import "stogir-llvm.llvm" :as llvm)
+
+(const USAGE "usage: stogir-llvm [options] INPUT.bc|INPUT.ll|- -o OUTPUT.o
+
+  -O0 -O1 -O2 -O3 -Os -Oz    optimization level (default -O2)
+  --threads N                threads for code generation (default 1)
+  --cpu NAME                 as LLVM names it (default: the target's baseline)
+  --features LIST            as LLVM writes them, +lse,+crc
+  --ignore-stack-protector   compile functions that ask for one without it
+  --time                     say how long reading and compiling took")
+
+(defn stop [(why String)] (-> never) (eprintln "stogir-llvm: {}" why) (os/exit 1))
+(defn misused [(why String)] (-> never) (eprintln "stogir-llvm: {}\n{}" why USAGE) (os/exit 2))
+(defn millis [(from Instant)] (-> f64) (* 1000.0 (Duration::as-secs-f64 (Instant::elapsed from))))
+
+(defn main [(argc i32) (argv (ptr (ptr i8)))] (-> i64)
+  (let [a (malloc-allocator)
+        count (cast i64 argc)
+        (mut input) "" (mut output) "" (mut timed) false (mut k) 1
+        (mut o) (compile/Options :level #\2 :cpu "" :features "" :threads 1 :unprotected false)]
+    (while (< k count)
+      (let [x (str/from-cstr (primitive/load (primitive/index argv k)))
+            valued (or (= x "-o") (= x "--threads") (= x "--cpu") (= x "--features"))
+            v (cond (not valued) ""
+                    (< (+ k 1) count) (str/from-cstr (primitive/load (primitive/index argv (+ k 1))))
+                    :else (misused (format a "{} needs a value" x)))]
+        (cond
+          (= x "-o") (set! output v)
+          (= x "--cpu") (set! (.cpu o) v)
+          (= x "--features") (set! (.features o) v)
+          (= x "--threads") (match (parse-int v)
+                              (Some [n] (if (> n 0) (set! (.threads o) n) (misused "--threads needs a positive number")))
+                              (None [] (misused "--threads needs a positive number")))
+          (= x "--ignore-stack-protector") (set! (.unprotected o) true)
+          (= x "--time") (set! timed true)
+          (or (= x "--help") (= x "-h")) (do (println "{}" USAGE) (os/exit 0))
+          (and (= (len x) 3) (starts-with? x "-O")) (set! (.level o) (byte-at x 2))
+          (and (> (len x) 1) (starts-with? x "-")) (misused (format a "unknown option {}" x))
+          (> (len input) 0) (misused "more than one input")
+          :else (set! input x))
+        (set! k (+ k (if valued 2 1)))))
+    (when (= (len input) 0) (misused "no input"))
+    (when (= (len output) 0) (misused "no output: say -o OUTPUT.o"))
+    (let [start (Instant::now)
+          context (llvm/LLVMContextCreate)
+          (mut buffer) (primitive/cast (ptr llvm/LLVMOpaqueMemoryBuffer) 0)
+          (mut m) (primitive/cast (ptr llvm/LLVMOpaqueModule) 0)
+          (mut message) (primitive/cast (ptr i8) 0)
+          unread (if (= input "-")
+                     (llvm/LLVMCreateMemoryBufferWithSTDIN (mut buffer) (mut message))
+                     (llvm/LLVMCreateMemoryBufferWithContentsOfFile (str/to-cstr a input) (mut buffer) (mut message)))]
+      (when (!= unread 0) (stop (format a "cannot read {}: {}" input (str/from-cstr message))))
+      (when (!= (llvm/LLVMParseIRInContext context buffer (mut m) (mut message)) 0) (stop (str/from-cstr message)))
+      (let [read (millis start)
+            made (compile/compile! m o)
+            all (millis start)]
+        (when (> (len (.error made)) 0) (stop (format a "{}: {}" input (.error made))))
+        (match (fs/write-file-bytes a output (slice::new (.bytes made) (.size made)))
+          (Ok [_] (do))
+          (Err [_] (stop (format a "cannot write {}" output))))
+        (when timed (eprintln "read {:.1} ms, compile {:.1} ms, {} bytes" read (- all read) (.size made)))
+        0))))

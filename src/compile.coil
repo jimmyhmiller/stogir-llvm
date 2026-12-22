@@ -1,0 +1,143 @@
+;;; An LLVM module as an object file, made by Stogir. This is the whole of the
+;;; library; the command and the C interface only call it.
+(module stogir-llvm.compile)
+(import "coil.alloc" :use [malloc malloc-allocator])
+(import "coil.arraylist" :use [ArrayList])
+(import "coil.cc" :as cc)
+(import "coil.libc" :as libc :use [memcpy])
+(import "coil.primitive" :as primitive)
+(import "coil.string" :as str :use [format])
+(import "native-backend.target" :as target)
+(import "stogir-llvm.assembler" :as assembler)
+(import "stogir-llvm.bridge" :as to)
+(import "stogir-llvm.debug" :as debug)
+(import "stogir-llvm.foreign" :as foreign)
+(import "stogir-llvm.held" :as held)
+(import "stogir-llvm.jumps" :as jumps)
+(import "stogir-llvm.llvm" :as llvm)
+(import "stogir-llvm.module" :as module-pass)
+(cimport "llvm-c/TargetMachine.h" :use [LLVMGetDefaultTargetTriple])
+(extern LLVMInitializeAArch64TargetInfo :cc (cc/NativeCc::C) [] (-> void))
+(extern LLVMInitializeAArch64Target :cc (cc/NativeCc::C) [] (-> void))
+(extern LLVMInitializeAArch64TargetMC :cc (cc/NativeCc::C) [] (-> void))
+(extern LLVMInitializeAArch64AsmPrinter :cc (cc/NativeCc::C) [] (-> void))
+(extern LLVMInitializeAArch64AsmParser :cc (cc/NativeCc::C) [] (-> void))
+(extern LLVMInitializeX86TargetInfo :cc (cc/NativeCc::C) [] (-> void))
+(extern LLVMInitializeX86Target :cc (cc/NativeCc::C) [] (-> void))
+(extern LLVMInitializeX86TargetMC :cc (cc/NativeCc::C) [] (-> void))
+(extern LLVMInitializeX86AsmPrinter :cc (cc/NativeCc::C) [] (-> void))
+(extern LLVMInitializeX86AsmParser :cc (cc/NativeCc::C) [] (-> void))
+
+;;; `level` is one of 0 1 2 3 s z. An empty `cpu` is the oldest the target has.
+;;; `features` is as LLVM writes them: "+lse,+crc". With `unprotected`, a function
+;;; that asks for a stack protector is compiled without one, not refused.
+(defstruct Options [(level u8) (cpu String) (features String) (threads i64) (unprotected bool)])
+;;; An object file, or why there is none. `error` is empty if there is one.
+(defstruct Object [(bytes (ptr u8)) (size i64) (error String)])
+
+(defn failed [(why String)] (-> Object) (Object :bytes (primitive/cast (ptr u8) 0) :size 0 :error why))
+
+;;; LLVM assembles what a module has as text, for the machine this is built for.
+(defn start-llvm! [] (-> void)
+  (if (target/x64?)
+      (do (LLVMInitializeX86TargetInfo) (LLVMInitializeX86Target) (LLVMInitializeX86TargetMC)
+          (LLVMInitializeX86AsmPrinter) (LLVMInitializeX86AsmParser))
+      (do (LLVMInitializeAArch64TargetInfo) (LLVMInitializeAArch64Target) (LLVMInitializeAArch64TargetMC)
+          (LLVMInitializeAArch64AsmPrinter) (LLVMInitializeAArch64AsmParser))))
+
+(defn for-this-machine? [(triple String)] (-> bool)
+  (if (target/x64?)
+      (starts-with? triple "x86_64-")
+      (or (starts-with? triple "arm64-") (starts-with? triple "aarch64-"))))
+(defn apple? [(triple String)] (-> bool) (contains? triple "-apple-"))
+
+;;; Every feature that matters is in `Options.features` or a function's own list.
+(defn unsaid :cc (cc/NativeCc::C) [(_machine (ptr u8)) (_name (ptr i8))] (-> bool) false)
+
+(defn unprotect! [(m (ptr llvm/LLVMOpaqueModule))] (-> void)
+  (let [(mut f) (llvm/LLVMGetFirstFunction m)]
+    (while (not (llvm/nothing? f))
+      (for [name ["ssp" "sspstrong" "sspreq"]]
+        (llvm/LLVMRemoveEnumAttributeAtIndex f (: 0xFFFFFFFF u32) (llvm/attribute name)))
+      (set! f (llvm/LLVMGetNextFunction f)))))
+
+;;; `text` with its runs of space as one space each, and no more than 200 bytes of it.
+(defn one-line [(text String)] (-> String)
+  (let [(mut line) (ArrayList::new [u8] (malloc-allocator))]
+    (for [c (cast (slice u8) (sub text 0 (min 200 (len text))))]
+      (let [blank (or (= c #\newline) (= c #\tab) (= c #\space))]
+        (unless (and blank (> (len line) 0) (= (get line (- (len line) 1)) #\space))
+          (push! (mut line) (if blank #\space c)))))
+    (cast String (slice line))))
+;;; What a fault is of, which stands before its colon: "call: call void %3()".
+(defn kind-of [(fault String)] (-> String)
+  (let [(mut end) 0]
+    (while (and (< end (len fault)) (!= (byte-at fault end) #\:)) (set! end (+ end 1)))
+    (sub fault 0 end)))
+(defstruct Kind [(name String) (count i64) (first String)])
+;;; What has no translation: each kind once, with how many there are and the first.
+(defn refusal [(s (ptr held/State))] (-> String)
+  (let [a (malloc-allocator)
+        (mut kinds) (ArrayList::new [Kind] a)
+        (mut out) (str/StringBuilder::new a)]
+    (for [fault (.faults s)]
+      (let [name (kind-of fault) (mut found) false]
+        (for [k (range 0 (len kinds))]
+          (when (= (.name (get kinds k)) name)
+            (set! found true)
+            (set! (.count (elem (mut kinds) k)) (+ (.count (get kinds k)) 1))))
+        (unless found (push! (mut kinds) (Kind :name name :count 1 :first fault)))))
+    (str/format! (mut out) "no translation for")
+    (for [k kinds] (str/format! (mut out) "\n  {} of {}" (.count k) (one-line (.first k))))
+    (as-str out)))
+
+;;; Changes `m`: it is not to be used after but to dispose of it. The bytes are
+;;; malloc's and the caller's.
+(defn compile! [(m (ptr llvm/LLVMOpaqueModule)) (o Options)] (-> Object)
+  (let [a (malloc-allocator)
+        asked (.level o)
+        size (cond (= asked #\s) 1 (= asked #\z) 2 :else 0)
+        number (cond (> size 0) 2
+                     (= asked #\0) 0
+                     ; Small functions are put in place only by the whole optimizer.
+                     (or (= asked #\1) (= asked #\2)) 2
+                     :else 3)]
+    (when (= (len (assembler/triple m)) 0) (llvm/LLVMSetTarget m (LLVMGetDefaultTargetTriple)))
+    (let [triple (assembler/triple m)
+          (mut message) (primitive/cast (ptr i8) 0)]
+      (cond
+        (not (or (and (>= asked #\0) (<= asked #\3)) (> size 0)))
+          (failed "the optimization level is none of 0, 1, 2, 3, s and z")
+        (not (for-this-machine? triple))
+          (failed (format a "the module is for {}, and this build of Stogir is for {}" triple (if (target/x64?) "x86_64" "arm64")))
+        (not (or (apple? triple) (contains? triple "-linux")))
+          (failed (format a "the module is for {}, and Stogir writes objects for macOS and Linux" triple))
+        (!= (llvm/LLVMVerifyModule m llvm/LLVMReturnStatusAction (mut message)) 0)
+          (failed (format a "the module is not valid LLVM IR: {}" (str/from-cstr message)))
+        :else
+          (do
+            (start-llvm!)
+            (when (.unprotected o) (unprotect! m))
+            (jumps/settle! m)
+            (let [unit (to/create (cast i32 number) (cast i32 size) (not (apple? triple)))
+                  (mut threads) (max 1 (.threads o))
+                  (mut s) (held/state unit number m)
+                  (mut d) (debug/debug (mut s))]
+              (defer (to/release unit))
+              (defer (held/release! (mut s)))
+              (defer (foreign/end! (mut s)))
+              (defer (debug/free-debug! (mut d)))
+              (set! (.cpu s) (cond (> (len (.cpu o)) 0) (.cpu o) (apple? triple) "apple-m1" (target/x64?) "x86-64" :else "generic"))
+              (set! (.features s) (cond (> (len (.features o)) 0) (.features o)
+                                        (apple? triple) "+aes,+crc,+dotprod,+fp-armv8,+fullfp16,+lse,+neon,+rcpc,+rdm,+sha2"
+                                        :else ""))
+              (to/ask-machine unit (primitive/cast (ptr u8) 0) (fnptr-of unsaid))
+              (to/allow-threads unit (mut threads))
+              (to/keep-inside unit)
+              (module-pass/import! (mut s) (mut d))
+              (if (> (len (.faults s)) 0)
+                  (failed (refusal (mut s)))
+                  (let [n (cast i64 (module-pass/compile! (mut s) (mut d)))
+                        bytes (primitive/cast (ptr u8) (malloc (cast isize (max 1 n))))]
+                    (memcpy (primitive/cast (ptr i8) bytes) (primitive/cast (ptr i8) (to/bytes unit)) (cast isize n))
+                    (Object :bytes bytes :size n :error "")))))))))

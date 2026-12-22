@@ -1,0 +1,55 @@
+# LLVM IR to object files with Stogir: a command (src/main.coil) and a library
+# with a C interface (src/library.coil). The translator is translate/.
+[package]
+name = "stogir-llvm"
+source-roots = ["src", "translate"]
+exclude = ["./out", "./backend"]
+
+[dependencies]
+# A submodule: the rule files read the names of its operations through this path.
+native-backend = { path = "backend" }
+
+[native-dependencies]
+llvm = { flags-command = "llvm-config --ldflags --libs --system-libs" }
+
+[readers]
+".ops" = "lang.readers/reader"
+".pass" = "lang.readers/reader"
+".translate" = "lang.readers/reader"
+".layout" = "lang.readers/reader"
+
+[modules]
+"stogir-llvm.llvm-ops" = "translate/llvm.ops"
+"stogir-llvm.held" = "translate/held.pass"
+"stogir-llvm.constants" = "translate/constants.pass"
+"stogir-llvm.rules" = "translate/rules.translate"
+"stogir-llvm.memory" = "translate/memory.pass"
+"stogir-llvm.calls" = "translate/calls.pass"
+"stogir-llvm.wide" = "translate/wide.pass"
+"stogir-llvm.walk" = "translate/walk.pass"
+"stogir-llvm.module" = "translate/module.pass"
+"stogir-llvm.same" = "translate/same.pass"
+"stogir-llvm.neon-shuffles" = "translate/neon-shuffles.pass"
+"stogir-llvm.sse-shuffles" = "translate/sse-shuffles.pass"
+"stogir-llvm.vectors" = "translate/vectors.pass"
+"stogir-llvm.object" = "translate/object.pass"
+"stogir-llvm.assembly" = "translate/assembly.pass"
+"stogir-llvm.structures" = "translate/structures.pass"
+"stogir-llvm.machine" = "translate/machine.pass"
+"stogir-llvm.registers" = "translate/registers.pass"
+"stogir-llvm.aside" = "translate/aside.pass"
+"stogir-llvm.foreign" = "translate/foreign.pass"
+"stogir-llvm.beside" = "translate/beside.pass"
+"stogir-llvm.variadic" = "translate/variadic.pass"
+"stogir-llvm.features" = "translate/features.pass"
+"stogir-llvm.embedded" = "translate/embedded.pass"
+"stogir-llvm.debug" = "translate/debug.pass"
+"stogir-llvm.dwarf" = "translate/dwarf.pass"
+"stogir-llvm.listing" = "translate/listing.pass"
+"stogir-llvm.places" = "translate/places.pass"
+"stogir-llvm.unwind" = "translate/unwind.pass"
+"stogir-llvm.objects" = "translate/objects.pass"
+"stogir-llvm.elf" = "translate/elf.pass"
+"stogir-llvm.elf-layout" = "translate/elf.layout"
+"stogir-llvm.macho" = "translate/macho.pass"
+"stogir-llvm.macho-layout" = "translate/macho.layout"
