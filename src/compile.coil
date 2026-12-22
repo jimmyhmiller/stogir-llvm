@@ -16,6 +16,7 @@
 (import "stogir-llvm.jumps" :as jumps)
 (import "stogir-llvm.llvm" :as llvm)
 (import "stogir-llvm.module" :as module-pass)
+(import "stogir-llvm.zig" :as zig)
 (cimport "llvm-c/TargetMachine.h" :use [LLVMGetDefaultTargetTriple])
 (extern LLVMInitializeAArch64TargetInfo :cc (cc/NativeCc::C) [] (-> void))
 (extern LLVMInitializeAArch64Target :cc (cc/NativeCc::C) [] (-> void))
@@ -34,6 +35,27 @@
 (defstruct Options [(level u8) (cpu String) (features String) (threads i64) (unprotected bool)])
 ;;; An object file, or why there is none. `error` is empty if there is one.
 (defstruct Object [(bytes (ptr u8)) (size i64) (error String)])
+
+;;; Reads bitcode or IR as text into `m`, and frees the buffer. What it gives is what is
+;;; wrong with it, or nothing.
+(defn read-ir! [(context (ptr llvm/LLVMOpaqueContext)) (buffer (ptr llvm/LLVMOpaqueMemoryBuffer)) (m (mut (ptr llvm/LLVMOpaqueModule)))] (-> String)
+  (let [from (primitive/cast (ptr u8) (llvm/LLVMGetBufferStart buffer))
+        size (cast i64 (llvm/LLVMGetBufferSize buffer))]
+    (if (not (zig/wrote? from size))
+        (parsed! context buffer (mut m))
+        (let [(mut meant) (zig/meant from size)
+              wrong (cond (.bad meant) (do (llvm/LLVMDisposeMemoryBuffer buffer) "bitcode of Zig's that cannot be read")
+                          (= (.changed meant) 0) (parsed! context buffer (mut m))
+                          :else (do (llvm/LLVMDisposeMemoryBuffer buffer)
+                                    (parsed! context
+                                             (llvm/LLVMCreateMemoryBufferWithMemoryRangeCopy (primitive/cast (ptr i8) (.data (.words meant)))
+                                                                                             (cast u64 (* 4 (len (.words meant)))) c"input")
+                                             (mut m))))]
+          (free! (mut (.words meant)))
+          wrong))))
+(defn parsed! [(context (ptr llvm/LLVMOpaqueContext)) (buffer (ptr llvm/LLVMOpaqueMemoryBuffer)) (m (mut (ptr llvm/LLVMOpaqueModule)))] (-> String)
+  (let [(mut message) (primitive/cast (ptr i8) 0)]
+    (if (!= (llvm/LLVMParseIRInContext context buffer (mut m) (mut message)) 0) (str/from-cstr message) "")))
 
 (defn failed [(why String)] (-> Object) (Object :bytes (primitive/cast (ptr u8) 0) :size 0 :error why))
 

@@ -4,10 +4,11 @@
 (import "coil.alloc" :as alloc :use [malloc-allocator])
 (import "coil.primitive" :as primitive)
 (import "coil.arraylist" :use [ArrayList])
+(import "coil.reader" :as reader :use [])
 (import "coil.string" :as str)
 (import "coil.atomic" :as atomic)
 (import "coil.var" :use [var-static])
-(cimport "llvm-c/Core.h" :use [LLVMAddCase LLVMBlockAddress LLVMBuildPtrToInt LLVMBuildSwitch LLVMBuildUnreachable LLVMConstIntToPtr LLVMInstructionEraseFromParent LLVMInt64TypeInContext LLVMPositionBuilderBefore LLVMRemoveEnumAttributeAtIndex LLVMCreateMemoryBufferWithSTDIN LLVMCreateMemoryBufferWithMemoryRangeCopy LLVMContextDispose LLVMGetModuleFlag LLVMBuildShuffleVector LLVMConstVector LLVMConstInt LLVMStructTypeInContext LLVMGetReturnType LLVMGetParamTypes
+(cimport "llvm-c/Core.h" :use [LLVMAddCase LLVMBlockAddress LLVMBuildPtrToInt LLVMBuildSwitch LLVMBuildUnreachable LLVMConstIntToPtr LLVMInstructionEraseFromParent LLVMInt64TypeInContext LLVMPositionBuilderBefore LLVMRemoveEnumAttributeAtIndex LLVMCreateMemoryBufferWithSTDIN LLVMCreateMemoryBufferWithMemoryRangeCopy LLVMGetBufferStart LLVMGetBufferSize LLVMDisposeMemoryBuffer LLVMContextDispose LLVMGetModuleFlag LLVMBuildShuffleVector LLVMConstVector LLVMConstInt LLVMStructTypeInContext LLVMGetReturnType LLVMGetParamTypes
   LLVMContextCreate LLVMModuleCreateWithNameInContext LLVMCreateMemoryBufferWithContentsOfFile LLVMDisposeModule LLVMDisposeMessage
   LLVMGetModuleContext LLVMGetTypeContext LLVMGetGlobalParent LLVMGetTarget
   LLVMGetFirstFunction LLVMGetNextFunction LLVMGetFirstGlobal LLVMGetNextGlobal
@@ -187,6 +188,8 @@
   (cond
         ; By whatever function it is asked for, a frame of more than a page is probed in place.
         (= name "probe-stack") true
+        ; It is probed every 4096 bytes: enough for whoever asks for that or less often.
+        (= name "stack-probe-size") (match (reader/parse-int value) (Some [n] (>= n 4096)) (None [] false))
         (= name "frame-pointer") (or (= value "none") (= value "non-leaf") (= value "non-leaf-no-reserve") (= value "all"))
         ; How large an array a stack protector is for: "ssp" asks for one, and is not understood.
         (= name "stack-protector-buffer-size") true

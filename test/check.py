@@ -37,8 +37,11 @@ def c_like(source, level, raw):
     name = folder / f"{source.stem}{source.suffix[1:]}{level}{raw}"
     run(driver, *flags, "-O2", source, "-lm", "-o", f"{name}.want")
     run(driver, *flags, f"-O{level}", *(["-Xclang", "-disable-llvm-passes"] if raw and level != "0" else []),
-        "-emit-llvm", "-c", source, "-o", f"{name}.bc")
-    run(tool, f"-O{level}", "--ignore-stack-protector", f"{name}.bc", "-o", f"{name}.o")
+        "-emit-llvm", "-S", source, "-o", f"{name}.ll")
+    # With the stack probed, which Roc asks for and clang on a Mac cannot.
+    text = Path(f"{name}.ll").read_text()
+    Path(f"{name}.ll").write_text(re.sub(r"^(attributes #\d+ = \{)", r'\1 "probe-stack"="inline-asm" "stack-probe-size"="4096"', text, flags=re.M))
+    run(tool, f"-O{level}", "--ignore-stack-protector", f"{name}.ll", "-o", f"{name}.o")
     run(driver, f"{name}.o", "-lm", "-o", f"{name}.got")
     assert run(f"{name}.got") == run(f"{name}.want")
 

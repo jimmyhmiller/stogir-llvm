@@ -9,15 +9,24 @@ use "native.cir-ops" as cop;
 use "stogir-llvm.held" as held;
 use "stogir-llvm.llvm" as llvm;
 use "stogir-llvm.llvm-ops" as ops;
+use "stogir-llvm.memory" as memory;
 
 # Where a constant pointer is to: so far past a symbol, or past zero if there is
 # none. `known` is whether it could be read at all. On the way there the address of
-# another symbol may have been taken `away`, which has to be put back.
-record Place { symbol: u32; away: u32; offset: i64; known: bool; }
+# another symbol may have been taken `away`, which has to be put back. `own` is the
+# variable if each thread has its own: where that is, only code can find out.
+record Place { symbol: u32; away: u32; offset: i64; known: bool; own: ref[llvm::LLVMOpaqueValue]; }
+const NOT-OWN = zero[ref[llvm::LLVMOpaqueValue]];
 
-fn place(symbol: u32, offset: i64) -> Place = make Place { symbol = symbol; away = held::NO-WORD; offset = offset; known = true; };
-fn unknown() -> Place = make Place { symbol = held::NO-WORD; away = held::NO-WORD; offset = 0; known = false; };
-fn past(x: Place, n: i64) -> Place = make Place { symbol = x.symbol; away = x.away; offset = p::iadd(x.offset, n); known = x.known; };
+fn place(symbol: u32, offset: i64) -> Place = make Place { symbol = symbol; away = held::NO-WORD; offset = offset; known = true; own = NOT-OWN; };
+fn unknown() -> Place = make Place { symbol = held::NO-WORD; away = held::NO-WORD; offset = 0; known = false; own = NOT-OWN; };
+# Of variable `g`, or what is another name of it.
+fn global-place(s: ref[held::State], g: ref[llvm::LLVMOpaqueValue]) -> Place =
+  let v = if(llvm::LLVMGetValueKind(g) == llvm::LLVMGlobalAliasValueKind, llvm::LLVMAliasGetAliasee(g), g), at = place(symbol-of(s, g), 0) in
+  if(llvm::LLVMGetValueKind(v) == llvm::LLVMGlobalVariableValueKind and llvm::LLVMIsThreadLocal(v) != typed[i32](0),
+     make Place { symbol = at.symbol; away = at.away; offset = 0; known = true; own = v; }, at);
+fn own?(x: Place) -> bool = not(llvm::nothing?(x.own));
+fn past(x: Place, n: i64) -> Place = make Place { symbol = x.symbol; away = x.away; offset = p::iadd(x.offset, n); known = x.known; own = x.own; };
 fn settled(x: Place) -> Place = if(x.away == held::NO-WORD, x, unknown());
 
 fn blank?(c: ref[llvm::LLVMOpaqueValue]) -> bool =
@@ -38,7 +47,7 @@ fn symbol-of(s: ref[held::State], g: ref[llvm::LLVMOpaqueValue]) -> u32 {
 
 fn place-of(s: ref[held::State], c: ref[llvm::LLVMOpaqueValue]) -> Place = settled(pointed(s, c));
 fn pointed(s: ref[held::State], c: ref[llvm::LLVMOpaqueValue]) -> Place = choose {
-  global?(c) => place(symbol-of(s, c), 0);
+  global?(c) => global-place(s, c);
   blank?(c) => place(held::NO-WORD, 0);
   computed?(c, llvm::LLVMGetElementPtr) =>
     stepped(s, c, pointed(s, part(c, 0)), held::llvm-type(s, llvm::LLVMGetGEPSourceElementType(c)), 1);
@@ -69,14 +78,14 @@ fn added(s: ref[held::State], c: ref[llvm::LLVMOpaqueValue]) -> Place = choose {
   computed?(c, llvm::LLVMSub) => sum(added(s, part(c, 0)), negative(added(s, part(c, 1))));
   else => unknown();
 };
-fn negative(x: Place) -> Place = make Place { symbol = x.away; away = x.symbol; offset = p::isub(0, x.offset); known = x.known; };
+fn negative(x: Place) -> Place = make Place { symbol = x.away; away = x.symbol; offset = p::isub(0, x.offset); known = x.known and not(own?(x)); own = x.own; };
 # What one adds the other may take away; what is left is one of each at most.
 fn sum(x: Place, y: Place) -> Place =
   let adds = x.symbol != y.away, takes = x.away != y.symbol in
   let a = if(adds, x.symbol, held::NO-WORD), b = if(takes, y.symbol, held::NO-WORD),
       c = if(takes, x.away, held::NO-WORD), d = if(adds, y.away, held::NO-WORD) in
   if(x.known and y.known and (a == held::NO-WORD or b == held::NO-WORD) and (c == held::NO-WORD or d == held::NO-WORD),
-     make Place { symbol = if(a == held::NO-WORD, b, a); away = if(c == held::NO-WORD, d, c); offset = p::iadd(x.offset, y.offset); known = true; },
+     make Place { symbol = if(a == held::NO-WORD, b, a); away = if(c == held::NO-WORD, d, c); offset = p::iadd(x.offset, y.offset); known = true; own = if(own?(x), x.own, y.own); },
      unknown());
 
 # A real's bits: LLVM folds the cast, and no NaN is changed by it.
@@ -111,6 +120,7 @@ fn value(s: ref[held::State], c: ref[llvm::LLVMOpaqueValue]) -> held::Held = let
 fn missing(s: ref[held::State], c: ref[llvm::LLVMOpaqueValue], t: u32) -> held::Held { held::fault!(s, "constant", c); held::number-value(s, t, 0); }
 fn from-place(s: ref[held::State], c: ref[llvm::LLVMOpaqueValue], t: u32, at: Place) -> held::Held = choose {
   not(at.known) => missing(s, c, t);
+  own?(at) => held::one(s, t, memory::moved(s, memory::own-address(s, at.own), at.offset));
   at.symbol == held::NO-WORD => held::one(s, t, held::wide-word(s, cop::T-I64, as[u64](at.offset), typed[u64](0)));
   else => held::one(s, t, held::symbol-word(s, at.symbol, at.offset));
 };

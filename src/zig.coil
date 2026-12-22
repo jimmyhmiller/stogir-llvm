@@ -1,0 +1,239 @@
+;;; Zig's own bitcode, as Zig means it. Zig writes bitcode itself, and a number of more
+;;; than 64 bits that fits 64 without a sign it writes as LLVM does one of up to 64. The LLVM
+;;; that Zig has adds zeros to that; later ones take the highest of the 64 as a sign,
+;;; and 2^64 - 1 is -1. So before LLVM reads it, those are written as LLVM writes wide ones.
+;;;
+;;; All of Zig's numbers are in one block of its module, and nothing in the file says
+;;; how far something else is from its start; so the other blocks are copied as they are.
+(module stogir-llvm.zig)
+(import "coil.alloc" :use [malloc-allocator])
+(import "coil.arraylist" :use [ArrayList])
+(import "coil.primitive" :as primitive)
+
+; What a stream of bits is made of: blocks, and records in them, of which many are said
+; by an abbreviation. Each begins with a number, of a width that its block says.
+(const END 0)
+(const ENTER 1)
+(const DEFINE 2)
+(const PLAIN 3)
+(const LITERAL 0)
+(const FIXED 1)
+(const VBR 2)
+(const ARRAY 3)
+(const CHAR6 4)
+; Blocks,
+(const SHAPES 0)
+(const MODULE 8)
+(const CONSTANTS 11)
+(const TYPES 17)
+; and what of them matters here.
+(const SET-BLOCK 1)
+(const SET-TYPE 1)
+(const NUMBER 4)
+(const WIDE-NUMBER 5)
+(const COUNT-OF-TYPES 1)
+(const INTEGER 7)
+(const VECTOR 12)
+(const NAME-OF-A-STRUCT 19)
+
+(defstruct Field [(kind i64) (n i64)])
+(defstruct Shape [(block i64) (first i64) (count i64)])   ; of the fields
+(defstruct Work
+  [(from (ptr u8)) (size i64) (at i64)                    ; in bits
+   (bad bool)
+   (out (ArrayList u32)) (rest u64) (held i64)            ; what makes no whole word yet, and its bits
+   (fields (ArrayList Field))
+   (shared (ArrayList Shape))                             ; for all blocks of a kind
+   (widths (ArrayList i64))                               ; of each type, if it is of integers
+   (code i64) (values (ArrayList u64))                    ; the record last read
+   (changed i64)])
+
+(defn take [(w (mut Work)) (n i64)] (-> u64)
+  (if (or (.bad w) (> (+ (.at w) n) (.size w)))
+      (do (set! (.bad w) true) (: 0 u64))
+      (let [(mut r) (: 0 u64) (mut got) 0]
+        (while (< got n)
+          (let [at (+ (.at w) (load got))
+                byte (cast u64 (primitive/load (primitive/index (.from w) (/ at 8))))
+                skip (% at 8)
+                some (if (< (- 8 skip) (- n (load got))) (- 8 skip) (- n (load got)))]
+            (set! r (| r (<< (& (>> byte (cast u64 skip)) (- (<< (: 1 u64) (cast u64 some)) (: 1 u64))) (cast u64 (load got)))))
+            (set! got (+ got some))))
+        (set! (.at w) (+ (.at w) n))
+        r)))
+(defn take-vbr [(w (mut Work)) (n i64)] (-> u64)
+  (let [high (<< (: 1 u64) (cast u64 (- n 1))) (mut r) (: 0 u64) (mut shift) 0 (mut more) true]
+    (while (and more (not (.bad w)))
+      (let [x (take (mut w) n)]
+        (when (< shift 64) (set! r (| r (<< (& x (- high (: 1 u64))) (cast u64 (load shift))))))
+        (set! shift (+ shift (- n 1)))
+        (set! more (!= (& x high) (: 0 u64)))))
+    r))
+
+(defn put! [(w (mut Work)) (x u64) (n i64)] (-> void)
+  (if (> n 32)
+      (do (put! (mut w) (& x (: 0xFFFFFFFF u64)) 32) (put! (mut w) (>> x (: 32 u64)) (- n 32)))
+      (do (set! (.rest w) (| (.rest w) (<< x (cast u64 (.held w)))))
+          (set! (.held w) (+ (.held w) n))
+          (when (>= (.held w) 32)
+            (push! (mut (.out w)) (cast u32 (& (.rest w) (: 0xFFFFFFFF u64))))
+            (set! (.rest w) (>> (.rest w) (: 32 u64)))
+            (set! (.held w) (- (.held w) 32))))))
+(defn put-vbr! [(w (mut Work)) (x u64) (n i64)] (-> void)
+  (let [high (<< (: 1 u64) (cast u64 (- n 1))) (mut r) x]
+    (while (>= r high)
+      (put! (mut w) (| (& r (- high (: 1 u64))) high) n)
+      (set! r (>> r (cast u64 (- n 1)))))
+    (put! (mut w) r n)))
+(defn align-out! [(w (mut Work))] (-> void) (when (> (.held w) 0) (put! (mut w) (: 0 u64) (- 32 (.held w)))))
+(defn align-in! [(w (mut Work))] (-> void) (set! (.at w) (* 32 (/ (+ (.at w) 31) 32))))
+;;; What was read from bit `from` on, as it is.
+(defn copy! [(w (mut Work)) (from i64)] (-> void)
+  (let [to (.at w)]
+    (set! (.at w) from)
+    (while (and (< (.at w) to) (not (.bad w)))
+      (let [n (if (< (- to (.at w)) 32) (- to (.at w)) 32)] (put! (mut w) (take (mut w) n) n)))))
+
+(defn field-value [(w (mut Work)) (f Field)] (-> u64)
+  (cond (= (.kind f) LITERAL) (cast u64 (.n f))
+        (= (.kind f) FIXED) (take (mut w) (.n f))
+        (= (.kind f) VBR) (if (= (.n f) 0) (: 0 u64) (take-vbr (mut w) (.n f)))
+        (= (.kind f) CHAR6) (take (mut w) 6)
+        ; Bytes as they are: none of these blocks has any.
+        :else (do (set! (.bad w) true) (: 0 u64))))
+(defn read-shaped! [(w (mut Work)) (s Shape)] (-> void)
+  (clear! (mut (.values w)))
+  (let [(mut k) 0]
+    (while (and (< k (.count s)) (not (.bad w)))
+      (let [f (get (.fields w) (+ (.first s) (load k)))]
+        (if (= (.kind f) ARRAY)
+            (let [n (cast i64 (take-vbr (mut w) 6)) each (get (.fields w) (+ (.first s) (+ (load k) 1))) (mut i) 0]
+              (while (and (< i n) (not (.bad w)))
+                (push! (mut (.values w)) (field-value (mut w) each))
+                (set! i (+ i 1)))
+              (set! k (.count s)))
+            (do (push! (mut (.values w)) (field-value (mut w) f))
+                (set! k (+ k 1)))))))
+  (if (= (len (.values w)) 0)
+      (set! (.bad w) true)
+      (set! (.code w) (cast i64 (get (.values w) 0)))))
+;;; Its first value is what the record is.
+(defn read-plain! [(w (mut Work))] (-> void)
+  (clear! (mut (.values w)))
+  (set! (.code w) (cast i64 (take-vbr (mut w) 6)))
+  (push! (mut (.values w)) (cast u64 (.code w)))
+  (let [n (cast i64 (take-vbr (mut w) 6)) (mut i) 0]
+    (while (and (< i n) (not (.bad w)))
+      (push! (mut (.values w)) (take-vbr (mut w) 6))
+      (set! i (+ i 1)))))
+(defn read-shape! [(w (mut Work)) (block i64)] (-> Shape)
+  (let [n (cast i64 (take-vbr (mut w) 5)) first (len (.fields w)) (mut i) 0]
+    (while (and (< i n) (not (.bad w)))
+      (push! (mut (.fields w))
+             (if (= (take (mut w) 1) (: 1 u64))
+                 (Field :kind LITERAL :n (cast i64 (take-vbr (mut w) 8)))
+                 (let [kind (cast i64 (take (mut w) 3))]
+                   (Field :kind kind :n (if (or (= kind FIXED) (= kind VBR)) (cast i64 (take-vbr (mut w) 5)) 0)))))
+      (set! i (+ i 1)))
+    (Shape :block block :first first :count n)))
+
+(defn value [(w (mut Work)) (k i64)] (-> i64)
+  (if (< k (len (.values w))) (cast i64 (get (.values w) k)) (do (set! (.bad w) true) 0)))
+(defn width-of [(w (mut Work)) (type i64)] (-> i64)
+  (if (and (>= type 0) (< type (len (.widths w)))) (get (.widths w) type) 0))
+
+;;; A block has begun, whose numbers of what comes next are `width` bits.
+(defn block! [(w (mut Work)) (block i64) (width i64)] (-> void)
+  (let [(mut mine) (ArrayList::new [Shape] (malloc-allocator))
+        (mut of) 0            ; in SHAPES, the kind of block said last
+        (mut type) 0          ; in CONSTANTS, the width of its integers
+        (mut on) true]
+    (for [s (.shared w)] (when (= (.block s) block) (push! (mut mine) s)))
+    (while (and on (not (.bad w)))
+      (let [start (.at w)
+            what (cast i64 (take (mut w) width))]
+        (cond
+          (= what END) (do (copy! (mut w) start) (align-in! (mut w)) (align-out! (mut w)) (set! on false))
+          (= what ENTER) (enter! (mut w) start)
+          (= what DEFINE)
+            (let [s (read-shape! (mut w) (if (= block SHAPES) (load of) block))]
+              (if (= block SHAPES) (push! (mut (.shared w)) s) (push! (mut mine) s))
+              (copy! (mut w) start))
+          (and (> what PLAIN) (>= (- what 4) (len mine))) (set! (.bad w) true)
+          :else
+            (do
+              (if (= what PLAIN) (read-plain! (mut w)) (read-shaped! (mut w) (get mine (- what 4))))
+              (let [code (.code w)]
+                (when (and (= block SHAPES) (= code SET-BLOCK)) (set! of (value (mut w) 1)))
+                (when (and (= block TYPES) (!= code COUNT-OF-TYPES) (!= code NAME-OF-A-STRUCT))
+                  (push! (mut (.widths w))
+                         (cond (= code INTEGER) (value (mut w) 1)
+                               (= code VECTOR) (width-of (mut w) (value (mut w) 2))
+                               :else 0)))
+                (when (and (= block CONSTANTS) (= code SET-TYPE)) (set! type (width-of (mut w) (value (mut w) 1))))
+                ; The lowest bit is the sign.
+                (if (and (= block CONSTANTS) (= code NUMBER) (> type 64) (!= (& (value (mut w) 1) 1) 0))
+                    (let [words (/ (+ (load type) 63) 64) x (get (.values w) 1)]
+                      (put! (mut w) (cast u64 PLAIN) width)
+                      (put-vbr! (mut w) (cast u64 WIDE-NUMBER) 6)
+                      (put-vbr! (mut w) (cast u64 words) 6)
+                      (put-vbr! (mut w) x 6)
+                      (for [_ (range 1 words)] (put-vbr! (mut w) (: 0 u64) 6))
+                      (set! (.changed w) (+ (.changed w) 1)))
+                    (copy! (mut w) start)))))))
+    (free! (mut mine))))
+
+(defn enter! [(w (mut Work)) (start i64)] (-> void)
+  (let [block (cast i64 (take-vbr (mut w) 8))
+        width (cast i64 (take-vbr (mut w) 4))]
+    (copy! (mut w) start)
+    (align-in! (mut w))
+    (align-out! (mut w))
+    (let [words (cast i64 (take (mut w) 32))
+          size-at (len (.out w))]
+      (put! (mut w) (cast u64 words) 32)
+      (if (or (= block SHAPES) (= block MODULE) (= block CONSTANTS) (= block TYPES))
+          (do (block! (mut w) block width)
+              (unless (.bad w) (set! (mut (.out w)) size-at (cast u32 (- (- (len (.out w)) size-at) 1)))))
+          (let [from (.at w)]
+            (if (> (+ from (* 32 words)) (.size w))
+                (set! (.bad w) true)
+                (do (set! (.at w) (+ from (* 32 words)))
+                    (copy! (mut w) from))))))))
+
+(defstruct Meant [(words (ArrayList u32)) (changed i64) (bad bool)])
+;;; The bitcode at `from` as Zig means it. If none of it is changed, or it could not be
+;;; read, `words` is of no use.
+(defn meant [(from (ptr u8)) (size i64)] (-> Meant)
+  (let [a (malloc-allocator)
+        (mut w) (Work :from from :size (* 8 size) :at 0 :bad false
+                      :out (ArrayList::new [u32] a) :rest (: 0 u64) :held 0
+                      :fields (ArrayList::new [Field] a) :shared (ArrayList::new [Shape] a) :widths (ArrayList::new [i64] a)
+                      :code 0 :values (ArrayList::new [u64] a) :changed 0)]
+    (put! (mut w) (take (mut w) 32) 32)
+    (while (and (<= (+ (.at w) 64) (.size w)) (not (.bad w)))
+      (let [start (.at w)]
+        (if (= (take (mut w) 2) (cast u64 ENTER)) (enter! (mut w) start) (set! (.bad w) true))))
+    (free! (mut (.fields w)))
+    (free! (mut (.shared w)))
+    (free! (mut (.widths w)))
+    (free! (mut (.values w)))
+    (Meant :words (.out w) :changed (.changed w) :bad (.bad w))))
+
+;;; Whether what bitcode says first, who wrote it, begins with "zig ". That is a string of
+;;; 7 or 8 bits a letter, which may begin at any bit.
+(defn wrote? [(from (ptr u8)) (size i64)] (-> bool)
+  (if (or (< size 64) (!= (primitive/load from) (: 0x42 u8)) (!= (primitive/load (primitive/index from 1)) (: 0x43 u8)))
+      false
+      (let [(mut found) false]
+        (for [at (range 32 400)]
+          (for [width [7 8]]
+            (when (and (letter? from at width 0) (and (letter? from at width 1) (and (letter? from at width 2) (letter? from at width 3))))
+              (set! found true))))
+        found)))
+(defn letter? [(from (ptr u8)) (at i64) (width i64) (k i64)] (-> bool)
+  (let [(mut r) 0]
+    (for [i (range 0 width)]
+      (let [b (+ (+ at (* k width)) i)]
+        (set! r (| r (<< (& (>> (cast i64 (primitive/load (primitive/index from (/ b 8)))) (% b 8)) 1) i)))))
+    (= r (cast i64 (byte-at "zig " k)))))

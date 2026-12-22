@@ -60,7 +60,8 @@
                      (llvm/LLVMCreateMemoryBufferWithSTDIN (mut buffer) (mut message))
                      (llvm/LLVMCreateMemoryBufferWithContentsOfFile (str/to-cstr a input) (mut buffer) (mut message)))]
       (when (!= unread 0) (stop (format a "cannot read {}: {}" input (str/from-cstr message))))
-      (when (!= (llvm/LLVMParseIRInContext context buffer (mut m) (mut message)) 0) (stop (str/from-cstr message)))
+      (let [wrong (compile/read-ir! context buffer (mut m))]
+        (when (> (len wrong) 0) (stop (format a "{}: {}" input wrong))))
       (let [read (millis start)
             made (compile/compile! m o)
             all (millis start)]

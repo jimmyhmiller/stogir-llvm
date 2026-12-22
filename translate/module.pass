@@ -10,6 +10,7 @@ use "stogir-llvm.constants" as constants;
 use "stogir-llvm.debug" as debug;
 use "stogir-llvm.metadata" as md;
 use "stogir-llvm.aside" as aside;
+use "stogir-llvm.assembler" as text;
 use "stogir-llvm.embedded" as embedded;
 use "stogir-llvm.foreign" as foreign;
 use "stogir-llvm.held" as held;
@@ -131,6 +132,15 @@ fn name-of(s: ref[held::State], g: ref[llvm::LLVMOpaqueValue]) -> ref[i8] { bind
   llvm::starts?(name, "\x1;") => do { held::fault!(s, "name", g); llvm::value-name(g); };
   else => llvm::value-name(g);
 }; }; }
+# What a thread's variable begins with has the name LLVM gives it: by that Zig's
+# linker knows that the program has any.
+fn beginning-name(s: ref[held::State], g: ref[llvm::LLVMOpaqueValue]) -> ref[i8] {
+  bind { var name = list[u8]; } {
+    text::add!(borrow(name), llvm::name-text(g));
+    text::add!(borrow(name), "$tlv$init");
+    bind { kept = llvm::kept-name(text::made(borrow(name))); } { free!(borrow(name)); kept; };
+  };
+}
 fn new-name!(s: ref[held::State]) -> ref[i8] { set s.unnamed = s.unnamed + 1; llvm::numbered(s.unnamed - 1); }
 
 # What the writer is told of a symbol: 2 hidden, 3 of this file alone, and 4 each
@@ -301,7 +311,7 @@ fn contents!(s: ref[held::State], g: ref[llvm::LLVMOpaqueValue], c: ref[llvm::LL
         fixed => if(len(addresses) > 0, READ-ONLY-ADDRESSES, READ-ONLY);
         else => WRITTEN;
       };
-      storage = if(own and not(to::elf?(s.h)), to::sym(s.h, new-name!(s), BINDS-LOCALLY, typed[u8](3)), symbol);
+      storage = if(own and not(to::elf?(s.h)), to::sym(s.h, if(len(llvm::name-text(g)) == 0, new-name!(s), beginning-name(s, g)), BINDS-LOCALLY, typed[u8](3)), symbol);
     } {
       when(own and not(to::elf?(s.h))) { push!(borrow(s.thread-variables), make held::ThreadVariable { descriptor = symbol; storage = storage; }); };
       bind { base = to::data(s.h, storage, to-section, element(borrow(bytes), 0), size, align); } {

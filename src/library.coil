@@ -30,12 +30,10 @@
 (defn compile-ir :cc (cc/NativeCc::C) [(ir (ptr i8)) (size u64) (o (ptr Asked)) (out (ptr Given))] (-> i32)
   (let [context (llvm/LLVMContextCreate)
         (mut m) (primitive/cast (ptr llvm/LLVMOpaqueModule) 0)
-        (mut message) (primitive/cast (ptr i8) 0)]
+        wrong (compile/read-ir! context (llvm/LLVMCreateMemoryBufferWithMemoryRangeCopy ir size c"input") (mut m))]
     (defer (llvm/LLVMContextDispose context))
-    (if (!= (llvm/LLVMParseIRInContext context (llvm/LLVMCreateMemoryBufferWithMemoryRangeCopy ir size c"input") (mut m) (mut message)) 0)
-        (let [answer (give! out (compile/failed (text message)))]
-          (llvm/LLVMDisposeMessage message)
-          answer)
+    (if (> (len wrong) 0)
+        (give! out (compile/failed wrong))
         (let [answer (give! out (compile/compile! m (options o)))]
           (llvm/LLVMDisposeModule m)
           answer))))

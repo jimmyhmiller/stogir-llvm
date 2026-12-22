@@ -241,14 +241,18 @@ fn field-put(s: ref[held::State], n: ref[held::Node]) -> held::Held {
 # ---------------------------------------------------------------- the rest
 
 # Where this thread's own variable is. On Macs: what the function its descriptor
-# starts with gives for the descriptor.
-fn thread-address(s: ref[held::State], n: ref[held::Node]) -> held::Held {
-  if(to::elf?(s.h), held::one(s, n.type, elf-thread-address(s, llvm::LLVMGetOperand(n.inst, typed[u32](0)))), bind { descriptor = held::operand(s, n, 0); } {
-    bind { thunk = to::loadmem(s.h, cop::T-I64, held::word(s, descriptor), 0, 8, typed[i32](0)); } {
-      calls::through1(s, thunk, n.type, descriptor);
-    };
+# starts with gives for the descriptor. What names the variable without asking means that too.
+fn thread-address(s: ref[held::State], n: ref[held::Node]) -> held::Held = held::one(s, n.type, own-address(s, llvm::LLVMGetOperand(n.inst, typed[u32](0))));
+fn own-address(s: ref[held::State], g: ref[llvm::LLVMOpaqueValue]) -> u32 {
+  if(to::elf?(s.h), elf-thread-address(s, g), bind { known = held::symbols-get(s, llvm::address-of(g)); t = held::llvm-type(s, llvm::LLVMTypeOf(g)); } {
+    if(known == held::NO-WORD, do { held::fault!(s, "thread's variable", g); held::number-word(s, 0); }, bind { descriptor = held::symbol-word(s, known, 0); } {
+      bind { thunk = to::loadmem(s.h, cop::T-I64, descriptor, 0, 8, typed[i32](0)); } {
+        held::word(s, calls::through1(s, thunk, t, held::one(s, t, descriptor)));
+      };
+    });
   });
 }
+fn moved(s: ref[held::State], at: u32, n: i64) -> u32 = if(n == 0, at, to::offset(s.h, at, n));
 # In ELF a program and what is loaded with it have theirs as far from the thread's own
 # place as a word says that the linker or the loader fills in. What may be loaded
 # later has to ask, unless the variable says it will not be.
