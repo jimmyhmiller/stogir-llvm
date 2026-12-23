@@ -292,6 +292,80 @@ def wide_calls(attributes, flags):
     assert run(f"{name}.got") == "117 216 315 414 513 612 711 810 \n", run(f"{name}.got")
 
 
+UNNAMED = """
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+typedef long long wide __attribute__((vector_size(32)));
+typedef int ints __attribute__((vector_size(32)));
+wide gives(int n, ...);
+wide takes(int n, wide v, double d, ...);
+long only(wide v, const char *kinds, ...);
+void nothing(wide *to, wide v, ...);
+wide copied(int a, int b, int c, int d, int e, int f, wide v, ...);
+__attribute__((ms_abi)) long windows(int n, ...);
+__attribute__((ms_abi)) double windows_reals(double a, int n, ...);
+#ifdef CALLEE
+wide gives(int n, ...) { va_list l; va_start(l, n); long long s = 0; while (n--) s = s * 7 + va_arg(l, int); va_end(l); return (wide){s, s + 1, s + 2, s + 3}; }
+wide takes(int n, wide v, double d, ...) {
+  va_list l; va_start(l, d); double r = d; long long s = 0;
+  while (n--) { s = s * 7 + va_arg(l, long long); r = r * 3 + va_arg(l, double); }
+  va_end(l); return v * s + (long long)(r * 8);
+}
+long only(wide v, const char *kinds, ...) {
+  va_list l; va_start(l, kinds); long s = v[0] + 2 * v[3];
+  for (; *kinds; kinds++) switch (*kinds) {
+    case 'i': s = s * 5 + va_arg(l, int); break;
+    case 'd': s = s * 5 + (long)(va_arg(l, double) * 4); break;
+    case 'w': { wide w = va_arg(l, wide); s = s * 5 + w[0] + 3 * w[1] + 5 * w[2] + 7 * w[3]; }
+  }
+  va_end(l); return s;
+}
+void nothing(wide *to, wide v, ...) { *to = v + 1; }
+static long summed(int n, va_list l) { long s = 0; while (n--) s = s * 3 + va_arg(l, long); return s; }
+wide copied(int a, int b, int c, int d, int e, int f, wide v, ...) {
+  va_list l, m; va_start(l, v); va_copy(m, l); long x = summed(a, l), y = summed(b, m); va_end(l); va_end(m);
+  return v + (wide){x, y, c + d, e * f};
+}
+__attribute__((ms_abi)) long windows(int n, ...) { __builtin_ms_va_list l; __builtin_ms_va_start(l, n); long s = 0; while (n--) s = s * 7 + __builtin_va_arg(l, int); __builtin_ms_va_end(l); return s; }
+__attribute__((ms_abi)) double windows_reals(double a, int n, ...) {
+  __builtin_ms_va_list l, m; __builtin_ms_va_start(l, n); __builtin_ms_va_copy(m, l); while (n--) a = a * 3 + __builtin_va_arg(l, double);
+  a = a * 3 + __builtin_va_arg(m, double); __builtin_ms_va_end(l); __builtin_ms_va_end(m); return a;
+}
+#else
+static void say(const char *of, wide v) { printf("%s %lld %lld %lld %lld\\n", of, v[0], v[1], v[2], v[3]); }
+int main(void) {
+  wide v = {3, -5, 7, 11}, r;
+  say("gives", gives(1, 42)); say("gives", gives(5, 1, 2, 3, 4, 5)); say("gives", gives(9, 1, 2, 3, 4, 5, 6, 7, 8, 9));
+  wide (*volatile by)(int, ...) = gives; say("gives", by(7, 9, 8, 7, 6, 5, 4, 3));
+  say("takes", takes(2, v, 0.5, 4ll, 1.25, 5ll, 2.5));
+  say("takes", takes(9, v, 1.5, 1ll, 1.0, 2ll, 2.0, 3ll, 3.0, 4ll, 4.0, 5ll, 5.0, 6ll, 6.0, 7ll, 7.0, 8ll, 8.0, 9ll, 9.0));
+  printf("only %ld %ld\\n", only(v, "idiwdw", 6, 2.5, 7, v, 3.25, v + 1), only(v, ""));
+  nothing(&r, v, 1, 2.0); say("nothing", r);
+  say("copied", copied(3, 2, 30, 4, 5, 6, v, 10l, 20l, 30l));
+  printf("windows %ld %ld %g\\n", windows(1, 42), windows(6, 1, 2, 3, 4, 5, 6), windows_reals(0.5, 5, 1.0, 2.0, 3.0, 4.0, 5.0));
+}
+#endif
+"""
+
+
+def unnamed(level):
+    """Functions of any number of arguments that give or take 256 bits, or are called Windows' way, each side ours and clang's."""
+    name = folder / f"unnamed{level}"
+    source = Path(f"{name}.c")
+    source.write_text(UNNAMED)
+    said = set()
+    for part, define in (("callee", ["-DCALLEE"]), ("caller", [])):
+        flags = [*define, "-mavx2", f"-O{level}", "-Wno-psabi", source]
+        run(clang, *flags, "-c", "-o", f"{name}-{part}-clang.o")
+        run(clang, *flags, "-S", "-emit-llvm", "-o", f"{name}-{part}.ll")
+        run(tool, f"-O{level}", f"{name}-{part}.ll", "-o", f"{name}-{part}-ours.o")
+    for callee, caller in (("clang", "clang"), ("ours", "clang"), ("clang", "ours"), ("ours", "ours")):
+        run(clang, f"{name}-callee-{callee}.o", f"{name}-caller-{caller}.o", "-o", f"{name}.got")
+        said.add(run(f"{name}.got"))
+    assert len(said) == 1 and "gives 42 43 44 45" in said.copy().pop(), said
+
+
 def refused(ir, why):
     r = subprocess.run([tool, "-", "-o", folder / "refused.o"], input=ir, capture_output=True, text=True)
     assert r.returncode == 1 and why in r.stderr, r.stderr
@@ -315,6 +389,8 @@ if not arm:
     jobs["a wide vector across a call, AVX from --cpu"] = (wide_calls, "nounwind", ["--cpu", "x86-64-v3"])
     jobs["a wide vector across a call, AVX from target-cpu"] = (wide_calls, '"target-cpu"="x86-64-v3"', [])
     jobs["a wide vector across a call, AVX from +avx2"] = (wide_calls, '"target-features"="+avx2"', [])
+    for level in ("0", "2"):
+        jobs[f"unnamed arguments beside a wide vector, and Windows' -O{level}"] = (unnamed, level)
 for source in sorted(programs.glob("*.c*")):
     for level, raw in [("0", True), ("2", True), ("2", False), ("3", True), ("s", True)]:
         jobs[f"{source.name} -O{level}{'' if raw else ' after LLVM'}"] = (c_like, source, level, raw)

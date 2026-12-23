@@ -19,6 +19,7 @@ use "stogir-llvm.calls" as calls;
 use "stogir-llvm.held" as held;
 use "stogir-llvm.llvm" as llvm;
 use "stogir-llvm.object" as object;
+use "stogir-llvm.variadic" as variadic;
 
 # ---------------------------------------------------------------- which are C's here
 
@@ -210,8 +211,8 @@ fn turn!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue]) -> void {
           when(direct) { call-directly!(stands, f); };
         };
         llvm::LLVMSetVisibility(within, llvm::LLVMHiddenVisibility);
-        enter!(s, f, enters, within, type, between(s, type));
         llvm::LLVMSetFunctionCallConv(enters, how);
+        enter!(s, f, enters, within, type, between(s, type));
         llvm::LLVMSetLinkage(enters, linkage);
         llvm::LLVMSetVisibility(enters, seen);
         llvm::LLVMSetFunctionCallConv(f, CONVENTION-C);
@@ -250,6 +251,7 @@ fn body!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue], symbol: u32) -> u32
     within = llvm::LLVMAddFunction(beside(s), llvm::kept-name(name), inside);
     inner = to::sym(s.h, llvm::kept-name(name), typed[u8](0), typed[u8](0));
   } {
+    when(variadic-type?(type)) { held::fault!(s, "body of a variadic function of another convention, without its LLVM IR", f); };
     llvm::LLVMSetVisibility(within, llvm::LLVMHiddenVisibility);
     enter!(s, f, enters, within, type, inside);
     push!(borrow(s.wrapped), make held::Wrapped { function = f; symbol = inner; name = name; });
@@ -262,17 +264,31 @@ fn body-symbol(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue], symbol: u32) 
   bind { var result = symbol; } { for w in s.wrapped { when(w.function == f) { set result = w.symbol; }; }; result; };
 }
 
+# Where the unnamed arguments are, only what is called as the program says can tell: it
+# begins the list, and gives the rest its address as one more argument, after the named
+# ones. Windows' list is itself an address, that of the next argument; so is Apple's.
+const CONVENTION-WINDOWS = typed[u32](79);
+fn address-list?(s: ref[held::State], how: u32) -> bool = how == CONVENTION-WINDOWS or not(variadic::as-record?(s));
+fn given-list(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue]) -> i64 {
+  bind { var r = variadic::OWN-LIST; } {
+    for x in s.turned { when(x.of == f) { set r = if(address-list?(s, x.how), variadic::GIVEN-ADDRESS, variadic::GIVEN-RECORD); }; };
+    r;
+  };
+}
+fn variadic-type?(t: ref[llvm::LLVMOpaqueType]) -> bool = llvm::LLVMIsFunctionVarArg(t) != typed[i32](0);
+
 # The type of the rest as the other side has it.
 fn between(s: ref[held::State], type: ref[llvm::LLVMOpaqueType]) -> ref[llvm::LLVMOpaqueType] {
   bind { n = as[i64](llvm::LLVMCountParamTypes(type)); gives = llvm::LLVMGetReturnType(type); var were = list[ref[llvm::LLVMOpaqueType]]; var are = list[ref[llvm::LLVMOpaqueType]]; } {
     for _k in range(0, n) { push!(borrow(were), gives); };
     when(n > 0) { llvm::LLVMGetParamTypes(type, element(borrow(were), 0)); };
     for t in were { add-types!(s, borrow(are), t); };
+    when(variadic-type?(type)) { push!(borrow(are), pointer(s)); };
     bind { m = len(are); } {
       when(wide-type?(s, gives)) { add-types!(s, borrow(are), gives); };
       when(len(are) == 0) { push!(borrow(are), gives); };
       bind { r = llvm::LLVMFunctionType(if(wide-type?(s, gives), llvm::LLVMStructTypeInContext(llvm::LLVMGetModuleContext(s.module), element(borrow(are), min(m, len(are) - 1)), as[u32](pieces(s, gives)), typed[i32](0)), gives),
-                                        element(borrow(are), 0), as[u32](m), llvm::LLVMIsFunctionVarArg(type)); } {
+                                        element(borrow(are), 0), as[u32](m), typed[i32](0)); } {
         free!(borrow(were)); free!(borrow(are));
         r;
       };
@@ -280,9 +296,9 @@ fn between(s: ref[held::State], type: ref[llvm::LLVMOpaqueType]) -> ref[llvm::LL
   };
 }
 # What has the name: it is given its arguments as it has to be, and gives them on.
-# Those without a name it has in order, and gives on where they are.
+# Of those without a name it gives on the list.
 fn enter!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue], enters: ref[llvm::LLVMOpaqueValue], within: ref[llvm::LLVMOpaqueValue], type: ref[llvm::LLVMOpaqueType], inside: ref[llvm::LLVMOpaqueType]) -> void {
-  bind { n = as[i64](llvm::LLVMCountParams(f)); build = builder-in(s, enters); more = llvm::LLVMIsFunctionVarArg(type) != typed[i32](0); var args = list[ref[llvm::LLVMOpaqueValue]]; } {
+  bind { n = as[i64](llvm::LLVMCountParams(f)); build = builder-in(s, enters); more = variadic-type?(type); var args = list[ref[llvm::LLVMOpaqueValue]]; } {
     bind { var at = 1; gives = llvm::LLVMGetReturnType(type); } {
       for k in range(0, n + 1) {
         llvm::same-of-function!(enters, f, k);
@@ -298,9 +314,14 @@ fn enter!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue], enters: ref[llvm::
     llvm::say-value!(enters, "uwtable", UNWINDS);
     for k in range(0, n) { apart!(s, build, borrow(args), llvm::LLVMGetParam(enters, as[u32](k))); };
     when(more) {
-      bind { room = llvm::LLVMBuildAlloca(build, pointer(s), llvm::no-name()); } {
-        llvm::start-unnamed!(build, beside(s), room);
-        push!(borrow(args), llvm::LLVMBuildLoad2(build, pointer(s), room, llvm::no-name()));
+      # No list is of more than four words.
+      bind { var words = list[ref[llvm::LLVMOpaqueType]]; } {
+        for _k in range(0, 4) { push!(borrow(words), pointer(s)); };
+        bind { room = llvm::LLVMBuildAlloca(build, llvm::LLVMStructTypeInContext(llvm::LLVMGetModuleContext(s.module), element(borrow(words), 0), typed[u32](4), typed[i32](0)), llvm::no-name()); } {
+          llvm::start-unnamed!(build, beside(s), room);
+          push!(borrow(args), if(address-list?(s, llvm::LLVMGetFunctionCallConv(enters)), llvm::LLVMBuildLoad2(build, pointer(s), room, llvm::no-name()), room));
+        };
+        free!(borrow(words));
       };
     };
     bind { x = llvm::LLVMBuildCall2(build, inside, within, first-of(borrow(args)), as[u32](len(args)), llvm::no-name()); m = pieces(s, llvm::LLVMGetReturnType(type)); } {

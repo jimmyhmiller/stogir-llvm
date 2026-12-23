@@ -569,7 +569,7 @@ fn parameters!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue]) -> void {
       free!(borrow(all));
     };
   };
-  when(true?(llvm::LLVMIsFunctionVarArg(llvm::LLVMGlobalGetValueType(f)))) { variadic::parameters!(s, f); };
+  when(true?(llvm::LLVMIsFunctionVarArg(llvm::LLVMGlobalGetValueType(f)))) { variadic::parameters!(s, f, foreign::given-list(s, f)); };
 }
 # Once there is a block for it: what came is made what it is held as.
 fn received!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue]) -> void {
@@ -652,6 +652,7 @@ fn begin-function!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue], symbol: u
   held::blocks-reset!(s);
   clear!(borrow(s.words));
   set s.variadic = held::NO-WORD;
+  set s.given-list = variadic::OWN-LIST;
   clear!(borrow(s.unnamed-words));
   parameters!(s, f);
 }
