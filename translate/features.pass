@@ -49,7 +49,8 @@ fn begin!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue]) -> void {
         };
       };
       set s.wide = target::x64?() and not(lacks(s, "avx"));
-      to::needs(s.h, low, high, lacks(s, "lzcnt"), not(target::x64?()) and not-said?(s, "lse"));
+      to::needs(s.h, low, high, lacks(s, "lzcnt"), not(target::x64?()) and not-said?(s, "lse"),
+        target::x64?() and not(lacks(s, "sse4.1")), s.wide);
     };
   };
 }
