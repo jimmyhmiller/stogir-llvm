@@ -29,7 +29,8 @@ const CONVENTION-COLD = typed[u32](9);
 # System V's by name, on x86-64: C's there.
 const CONVENTION-SYSTEM-V = typed[u32](78);
 # These differ from C's in which registers are kept: only speed is lost by C's, if
-# both sides have it, so a module that says them is not LLVM's to make. By the last,
+# both sides have it. A module that says them can't tell whether the other side is
+# compiled here, and is wrong if LLVM's is, but for the first on x86-64. By the last,
 # what is called may also leave the stack pointer elsewhere (rt/graph.coil's CALL-MOVES).
 const CONVENTION-PRESERVE-MOST = typed[u32](14);
 const CONVENTION-PRESERVE-NONE = typed[u32](21);
@@ -44,7 +45,9 @@ fn three-reals?(how: u32) -> bool = how == CONVENTION-FAST or how == CONVENTION-
 # one of C's, which counts on fewer. A function has to keep them if someone calls it who
 # counts on that: one that is only called by name, here, is C's as well.
 fn within?(how: u32) -> bool = how == CONVENTION-COLD and target::x64?();
-fn keeps-more?(f: ref[llvm::LLVMOpaqueValue]) -> bool = within?(llvm::LLVMGetFunctionCallConv(f)) and not(calls::local?(f) and calls::only-called?(f));
+# So does preserve_mostcc, with fewer.
+fn keeps-more?(f: ref[llvm::LLVMOpaqueValue]) -> bool =
+  (within?(llvm::LLVMGetFunctionCallConv(f)) or (llvm::LLVMGetFunctionCallConv(f) == CONVENTION-PRESERVE-MOST and target::x64?())) and not(calls::local?(f) and calls::only-called?(f));
 fn foreign?(how: u32) -> bool = not(cs?(how) or as-ours?(how) or within?(how));
 
 # How many of 128 bits a value of type `t` is in between the two sides.
@@ -191,7 +194,7 @@ fn begin!(s: ref[held::State]) -> void {
 fn turn!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue]) -> void {
   # LLVM restores even the registers its coldcc functions give results in, but for one.
   bind { t = held::llvm-type(s, llvm::LLVMGetReturnType(llvm::LLVMGlobalGetValueType(f))); } {
-    unless(not(keeps-more?(f)) or held::words(s, t) == 0 or (held::words(s, t) == 1 and calls::crosses-as(s, t, 0) == cop::T-I64) or calls::in-memory?(s, t, false)) {
+    unless(not(within?(llvm::LLVMGetFunctionCallConv(f)) and keeps-more?(f)) or held::words(s, t) == 0 or (held::words(s, t) == 1 and calls::crosses-as(s, t, 0) == cop::T-I64) or calls::in-memory?(s, t, false)) {
       held::fault!(s, "result that no coldcc function called from elsewhere can give", f);
     };
   };
