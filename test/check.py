@@ -46,23 +46,44 @@ def c_like(source, level, raw):
     assert run(f"{name}.got") == run(f"{name}.want")
 
 
+def shown(t, types):
+    """IR that prints each value of `types` in %r, a record of type `t`."""
+    lines = []
+    for k, x in enumerate(types):
+        lines.append(f" %e{k} = extractvalue {t} %r, {k}")
+        if x == "i128":
+            lines.append(f" %h{k} = lshr i128 %e{k}, 64")
+        for h in "01" if x in ("<2 x i64>", "i128") else "0":
+            as_word = {"i64": "add i64 0, %e", "ptr": "ptrtoint ptr %e to i64", "double": "bitcast double %e to i64", "i32": "zext i32 %e to i64", "i8": "zext i8 %e to i64",
+                       "float": "fptoui float %e to i64", "<2 x i64>": f"extractelement <2 x i64> %e, i32 {h}",
+                       "i128": f"trunc i128 {'%h' if h == '1' else '%e'} to i64"}[x].replace("%e", f"%e{k}").replace("%h", f"%h{k}")
+            lines.append(f" %w{k}.{h} = {as_word}\n call i32 (ptr, ...) @printf(ptr @said, i64 %w{k}.{h})")
+    return lines
+
+
 def several():
-    """Functions that give as many values as are in registers, called by code of clang's, and the other way."""
+    """Functions that give as many values as are in registers, and more, called by code of clang's, and the other way."""
     name = folder / "several"
     integers, reals = (8, 8) if arm else (3, 2)
     of = [["i64"] * n for n in range(2, integers + 1)] + [["double"] * n for n in range(2, reals + 1)]
     of += [["ptr", "i32", "double", "i8", "float"], ["<2 x i64>", "<2 x i64>", "<2 x i64>", "<2 x i64>"]]
+    # On the x87 stack, in memory, and a number of two registers, whose halves an invoke has to find.
+    of += [["i64"] * (integers + 1), ["double"] * (reals + 1), ["double"] * (reals + 2), ["double"] * (reals + 3), ["double"] * 9, ["i64"] * 9,
+           ["float", "double", "float"], ["i64", "double", "double", "double", "i32"], ["<2 x i64>"] * 5, ["double", "i128"], ["i128", "double", "i64"], ["i128", "i128"]]
     count = 0
-    given, wanted, body = [], [], ['@said = private constant [7 x i8] c"%016lx\\00"'.replace("7 x", "8 x").replace("%016lx", "%016lx\\0A")]
+    given, wanted, callers, body = [], [], [], ['@said = private constant [7 x i8] c"%016lx\\00"'.replace("7 x", "8 x").replace("%016lx", "%016lx\\0A")]
     for convention in ("", "fastcc ", "preserve_mostcc "):
         for types in of + ([["double"] * 3] if convention == "fastcc " and not arm else []):
-            count += sum(2 if x[0] == "<" else 1 for x in types)
-            f, t = f"f{len(given)}", "{ " + ", ".join(types) + " }"
+            ends = convention in ("", "fastcc ")
+            count += (3 if ends else 2) * sum(2 if x in ("<2 x i64>", "i128") else 1 for x in types)
+            f, t = f"f{len(wanted)}", "{ " + ", ".join(types) + " }"
             lines, last = [], "poison"
             for k, x in enumerate(types):
-                arg = {"i64": "i64 %x", "ptr": "ptr %p", "double": "double %d", "float": "float %s", "i32": "i32 %i", "i8": "i8 %b", "<2 x i64>": f"<2 x i64> %q{k}"}[x]
+                arg = {"i64": "i64 %x", "ptr": "ptr %p", "double": "double %d", "float": "float %s", "i32": "i32 %i", "i8": "i8 %b", "<2 x i64>": f"<2 x i64> %q{k}", "i128": f"i128 %n{k}"}[x]
                 if x[0] == "<":
                     lines.append(f"%o{k} = add i64 %x, {k}\n %n{k} = insertelement <2 x i64> <i64 {k}, i64 0>, i64 %o{k}, i32 1\n %q{k} = add <2 x i64> %n{k}, <i64 1, i64 1>")
+                if x == "i128":
+                    lines.append(f"%z{k} = zext i64 %x to i128\n %n{k} = mul i128 %z{k}, {(3 << 64) + 5 + k}")
                 if x in ("i64", "double"):
                     lines.append(f"%m{k} = {'add i64 %x' if x == 'i64' else 'fadd double %d'}, {k if x == 'i64' else f'{k}.0'}")
                     arg = f"{x} %m{k}"
@@ -71,23 +92,25 @@ def several():
             given.append(f"define {convention}{t} @{f}(i64 %x, double %d) noinline {{\n %p = inttoptr i64 %x to ptr\n %s = fptrunc double %d to float\n"
                          f" %i = trunc i64 %x to i32\n %b = trunc i64 %x to i8\n " + "\n ".join(lines) + f"\n ret {t} {last}\n}}")
             wanted.append(f"declare {convention}{t} @{f}(i64, double)")
-            body.append(f"define void @call_{f}() {{\n %r = call {convention}{t} @{f}(i64 81985529216486895, double 2.5)")
-            for k, x in enumerate(types):
-                if x[0] == "<":
-                    body.append(f" %e{k} = extractvalue {t} %r, {k}")
-                    for h in "01":
-                        body.append(f" %w{k}.{h} = extractelement <2 x i64> %e{k}, i32 {h}\n call i32 (ptr, ...) @printf(ptr @said, i64 %w{k}.{h})")
-                    continue
-                as_word = {"i64": "add i64 0, %e", "ptr": "ptrtoint ptr %e to i64", "double": "bitcast double %e to i64", "i32": "zext i32 %e to i64", "i8": "zext i8 %e to i64",
-                           "float": "fptoui float %e to i64"}[x].replace("%e", f"%e{k}")
-                body.append(f" %e{k} = extractvalue {t} %r, {k}\n %w{k} = {as_word}\n call i32 (ptr, ...) @printf(ptr @said, i64 %w{k})")
-            body.append(" ret void\n}")
-    calls = "\n ".join(f"call void @call_f{k}()" for k in range(len(given)))
+            if ends:
+                given.append(f"define {convention}{t} @last_{f}(i64 %x, double %d) {{\n %r = musttail call {convention}{t} @{f}(i64 %x, double %d)\n ret {t} %r\n}}")
+                wanted.append(f"declare {convention}{t} @last_{f}(i64, double)")
+            for way in ("call", "invoke", "last")[:3 if ends else 2]:
+                callers.append(f"by_{way}_{f}")
+                body.append(f"define void @by_{way}_{f}() {'personality ptr @rust_eh_personality ' if way == 'invoke' else ''}{{\n %r = {'invoke' if way == 'invoke' else 'call'} "
+                            f"{convention}{t} @{'last_' if way == 'last' else ''}{f}(i64 81985529216486895, double 2.5)"
+                            + (" to label %on unwind label %off\noff:\n %z = landingpad { ptr, i32 } cleanup\n resume { ptr, i32 } %z\non:" if way == "invoke" else ""))
+                body += shown(t, types)
+                body.append(" ret void\n}")
+    calls = "\n ".join(f"call void @{f}()" for f in callers)
     head = f'target triple = "{here}"\n'
     Path(f"{name}.f.ll").write_text(head + "\n".join(given))
-    Path(f"{name}.m.ll").write_text(head + "declare i32 @printf(ptr, ...)\n" + "\n".join(wanted + body) + f"\ndefine i32 @main() {{\n {calls}\n ret i32 0\n}}\n")
+    Path(f"{name}.m.ll").write_text(head + "declare i32 @printf(ptr, ...)\ndefine i32 @rust_eh_personality() {\n ret i32 8\n}\n" + "\n".join(wanted + body) + f"\ndefine i32 @main() {{\n {calls}\n ret i32 0\n}}\n")
+    # LLVM can't make every one of these a jump.
+    Path(f"{name}.f.clang.ll").write_text(Path(f"{name}.f.ll").read_text().replace("musttail", "tail"))
+    Path(f"{name}.m.clang.ll").write_text(Path(f"{name}.m.ll").read_text())
     for part in "fm":
-        run(clang, "-w", "-O2", "-c", f"{name}.{part}.ll", "-o", f"{name}.{part}.clang.o")
+        run(clang, "-w", "-O2", "-c", f"{name}.{part}.clang.ll", "-o", f"{name}.{part}.clang.o")
         for level in "02":
             run(tool, f"-O{level}", f"{name}.{part}.ll", "-o", f"{name}.{part}.{level}.o")
     want = None
@@ -103,12 +126,13 @@ def cold():
     """Functions of LLVM's coldcc and calls of them, by name, by pointer and by invoke, each side by clang and by us; by us alone on arm64, where LLVM has none.
     What is called wipes every register C lets it, and on x86-64 a caller of clang's counts on almost all being kept."""
     name = folder / "cold"
-    results = ["i64", "i32", "ptr", "void"]
+    results = ["i64", "i32", "ptr", "void", "[5 x i64]"]
     head = f'target triple = "{here}"\n'
     given, wanted, body = ["declare void @wipe()"], [], []
     for k, t in enumerate(results):
         made = {"i64": " ret i64 %y", "i32": " %z = trunc i64 %y to i32\n ret i32 %z", "ptr": " %z = inttoptr i64 %y to ptr\n ret ptr %z",
-                "void": " store i64 %y, ptr @left\n ret void"}[t]
+                "void": " store i64 %y, ptr @left\n ret void",
+                "[5 x i64]": " %z = insertvalue [5 x i64] zeroinitializer, i64 %y, 4\n ret [5 x i64] %z"}[t]
         given.append(f"define coldcc {t} @f{k}(i64 %x, double %d) noinline {{\n call void @wipe()\n %i = fptosi double %d to i64\n %y = add i64 %x, %i\n{made}\n}}")
         wanted.append(f"declare coldcc {t} @f{k}(i64, double)")
         for way in ("name", "pointer", "invoke"):
@@ -122,7 +146,8 @@ def cold():
                 lines.append(f" {got}invoke {call} to label %on unwind label %off\noff:\n %z = landingpad {{ ptr, i32 }} cleanup\n resume {{ ptr, i32 }} %z\non:")
             else:
                 lines.append(f" {got}call {call}")
-            lines.append({"i64": " %s0 = add i64 %r, 0", "i32": " %s0 = zext i32 %r to i64", "ptr": " %s0 = ptrtoint ptr %r to i64", "void": " %s0 = load i64, ptr @left"}[t])
+            lines.append({"i64": " %s0 = add i64 %r, 0", "i32": " %s0 = zext i32 %r to i64", "ptr": " %s0 = ptrtoint ptr %r to i64", "void": " %s0 = load i64, ptr @left",
+                          "[5 x i64]": " %s0 = extractvalue [5 x i64] %r, 4"}[t])
             lines += [f" %m{j} = mul i64 %s{j}, 31\n %n{j} = add i64 %m{j}, %a{j}\n %o{j} = fptosi double %b{j} to i64\n %q{j} = mul i64 %n{j}, 31\n %s{j + 1} = add i64 %q{j}, %o{j}" for j in live]
             body.append("\n".join(lines) + f"\n ret i64 %s{len(live)}\n}}\n")
     pointers = "\n".join(f"@to{k} = global ptr @f{k}" for k in range(len(results)))
@@ -275,14 +300,10 @@ def refused(ir, why):
 here = run(clang, "-print-target-triple").strip()
 other = "x86_64-unknown-linux-gnu" if here.startswith(("arm64", "aarch64")) else "aarch64-unknown-linux-gnu"
 arm = here.startswith(("arm64", "aarch64"))
-MANY = "{ " + ", ".join(["i64"] * 9) + " }"
-REALS = "{ " + ", ".join(["double"] * (9 if arm else 3)) + " }"
 jobs = {"library": (library,),
         "several results": (several,),
         "coldcc": (cold,),
         "a rotate by a number spread to every lane": (spread,),
-        "refuses more results than registers": (refused, f"define {MANY} @f() {{\n ret {MANY} zeroinitializer\n}}\n", "result of more values"),
-        "refuses more floating results than registers": (refused, f"define {REALS} @f() {{\n ret {REALS} zeroinitializer\n}}\n", "result of more values"),
         "refuses text that is no IR": (refused, "nonsense", "expected top-level entity"),
         "refuses another machine": (refused, f'target triple = "{other}"\n', "this build of Stogir is for"),
         "refuses a stack protector": (refused, "define void @f() ssp {\n ret void\n}\n", "attribute of a function"),

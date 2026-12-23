@@ -37,6 +37,8 @@ const CONVENTION-TAIL = typed[u32](18);
 # So is coldcc on arm64, where LLVM makes no code for it, and nothing else can call it.
 fn cs?(how: u32) -> bool = how == CONVENTION-C or how == CONVENTION-FAST or how == if(target::x64?(), CONVENTION-SYSTEM-V, CONVENTION-COLD);
 fn as-ours?(how: u32) -> bool = how == CONVENTION-PRESERVE-MOST or how == CONVENTION-PRESERVE-NONE or how == CONVENTION-TAIL;
+# Which give back a third real number as they do two, on x86-64.
+fn three-reals?(how: u32) -> bool = how == CONVENTION-FAST or how == CONVENTION-TAIL;
 # On x86-64 coldcc keeps nearly every register for who calls. A call by it is right as
 # one of C's, which counts on fewer. A function has to keep them if someone calls it who
 # counts on that: one that is only called by name, here, is C's as well.
@@ -111,10 +113,14 @@ fn together(build: ref[llvm::LLVMOpaqueBuilder], all: mut[list[ref[llvm::LLVMOpa
 # The function that makes call `i`. It is given where the result goes, what is called
 # if that is not said by name, and the arguments.
 fn call!(s: ref[held::State], i: ref[llvm::LLVMOpaqueValue]) -> ref[llvm::LLVMOpaqueValue] {
-  bind { var inputs = list[ref[llvm::LLVMOpaqueType]]; } {
+  bind { how = llvm::LLVMGetInstructionCallConv(i); var inputs = list[ref[llvm::LLVMOpaqueType]]; } {
+    # Where these have the arguments, or leave the stack pointer, only code made here knows.
+    when(how == CONVENTION-TAIL or how == CONVENTION-PRESERVE-NONE) { held::fault!(s, "call by a convention of ours that LLVM would have to make", i); };
     for k in range(0, as[i64](llvm::LLVMGetNumArgOperands(i))) { push!(borrow(inputs), llvm::LLVMTypeOf(llvm::LLVMGetOperand(i, as[u32](k)))); };
+    # One that is compiled here keeps no more than C's convention does, and LLVM has no
+    # coldcc on arm64.
     bind { f = bridge!(s, llvm::LLVMGetBasicBlockParent(llvm::LLVMGetInstructionParent(i)), llvm::LLVMGetCalledValue(i),
-                       llvm::LLVMGetCalledFunctionType(i), llvm::LLVMGetInstructionCallConv(i), i, false, borrow(inputs)); } {
+                       llvm::LLVMGetCalledFunctionType(i), if(as-ours?(how) or (how == CONVENTION-COLD and not(target::x64?())), CONVENTION-C, how), i, false, borrow(inputs)); } {
       free!(borrow(inputs));
       f;
     };
@@ -184,7 +190,7 @@ fn begin!(s: ref[held::State]) -> void {
 fn turn!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue]) -> void {
   # LLVM restores even the registers its coldcc functions give results in, but for one.
   bind { t = held::llvm-type(s, llvm::LLVMGetReturnType(llvm::LLVMGlobalGetValueType(f))); } {
-    unless(not(keeps-more?(f)) or held::words(s, t) == 0 or (held::words(s, t) == 1 and calls::crosses-as(s, t, 0) == cop::T-I64)) {
+    unless(not(keeps-more?(f)) or held::words(s, t) == 0 or (held::words(s, t) == 1 and calls::crosses-as(s, t, 0) == cop::T-I64) or calls::in-memory?(s, t, false)) {
       held::fault!(s, "result that no coldcc function called from elsewhere can give", f);
     };
   };

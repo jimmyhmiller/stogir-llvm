@@ -21,6 +21,7 @@ use "stogir-llvm.llvm-ops" as ops;
 use "stogir-llvm.metadata" as md;
 use "stogir-llvm.rules" as rules;
 use "stogir-llvm.variadic" as variadic;
+use "stogir-llvm.x87" as x87;
 
 fn true?(x: i32) -> bool = x != typed[i32](0);
 fn function?(v: ref[llvm::LLVMOpaqueValue]) -> bool = llvm::LLVMGetValueKind(v) == llvm::LLVMFunctionValueKind;
@@ -203,7 +204,7 @@ fn through-memory(s: ref[held::State], i: ref[llvm::LLVMOpaqueValue], f: ref[llv
   bind { t = held::llvm-type(s, llvm::LLVMTypeOf(i)); } {
     bind { row = held::type-of-number(s, t); } {
       bind { room = memory::slot(s, max(1, row.bytes), max(1, row.align)); } {
-        call-with(s, i, f, unwind, held::VOID, room);
+        call-with(s, i, f, unwind, held::VOID, room, 0);
       };
     };
   };
@@ -254,18 +255,26 @@ fn first-after-merges(i: ref[llvm::LLVMOpaqueValue]) -> ref[llvm::LLVMOpaqueValu
   if(llvm::LLVMGetInstructionOpcode(i) == llvm::LLVMPHI, first-after-merges(llvm::LLVMGetNextInstruction(i)), i);
 
 fn function-call(s: ref[held::State], i: ref[llvm::LLVMOpaqueValue], unwind: ref[llvm::LLVMOpaqueBasicBlock]) -> held::Held {
-  if(foreign::foreign-call?(s, i) and not(must-end?(i)), through-memory(s, i, foreign::call!(s, i), unwind),
-     call-with(s, i, llvm::LLVMGetCalledValue(i), unwind, held::llvm-type(s, llvm::LLVMTypeOf(i)), held::NO-WORD));
+  bind { t = held::llvm-type(s, llvm::LLVMTypeOf(i)); three = foreign::three-reals?(llvm::LLVMGetInstructionCallConv(i)); callee = llvm::LLVMGetCalledValue(i); } { choose {
+    must-end?(i) and calls::in-memory?(s, t, three) => call-with(s, i, callee, unwind, held::VOID, s.hidden, calls::RECORD-RESULT);
+    must-end?(i) => call-with(s, i, callee, unwind, t, held::NO-WORD, 0);
+    foreign::foreign-call?(s, i) or (not(llvm::no-block?(unwind)) and not(calls::in-memory?(s, t, three)) and calls::too-many-for-pad?(s, t, three)) =>
+      through-memory(s, i, foreign::call!(s, i), unwind);
+    calls::in-memory?(s, t, three) => bind { row = held::type-of-number(s, t); } {
+      call-with(s, i, callee, unwind, held::VOID, memory::slot(s, row.bytes, max(1, row.align)), calls::RECORD-RESULT);
+    };
+    else => call-with(s, i, callee, unwind, t, held::NO-WORD, 0);
+  }; };
 }
-# It gives a value of type `t`; or, given `room`, takes that before the rest, and
-# has written there what the instruction gives.
-fn call-with(s: ref[held::State], i: ref[llvm::LLVMOpaqueValue], callee: ref[llvm::LLVMOpaqueValue], unwind: ref[llvm::LLVMOpaqueBasicBlock], t: u32, room: u32) -> held::Held {
+# It gives a value of type `t`; or, given `room`, takes that before the rest, as an
+# argument of the kind `first`, and has written there what the instruction gives.
+fn call-with(s: ref[held::State], i: ref[llvm::LLVMOpaqueValue], callee: ref[llvm::LLVMOpaqueValue], unwind: ref[llvm::LLVMOpaqueBasicBlock], t: u32, room: u32, first: i64) -> held::Held {
   bind {
     named = as[i64](llvm::LLVMCountParamTypes(llvm::LLVMGetCalledFunctionType(i)));
     var c = calls::new-call();
     ends = must-end?(i);
     moves = llvm::LLVMGetInstructionCallConv(i) == foreign::CONVENTION-TAIL;
-    bridged = room != held::NO-WORD and not(assembly?(i));
+    bridged = room != held::NO-WORD and first == 0 and not(assembly?(i));
     var action = if(s.level >= 2 and llvm::no-block?(unwind) and quiet-call?(s, i, 0), calls::QUIET, 0);
   } {
     unless(((ours?(i) and not(foreign::wide-call?(s, i))) or bridged) and llvm::LLVMGetNumOperandBundles(i) == typed[u32](0)
@@ -274,7 +283,7 @@ fn call-with(s: ref[held::State], i: ref[llvm::LLVMOpaqueValue], callee: ref[llv
     };
     when(foreign::as-ours?(llvm::LLVMGetInstructionCallConv(i))) { set s.ours-alone = true; };
     when(ends) { set action = action | calls::LAST | if(moves, calls::MOVES, 0); };
-    when(room != held::NO-WORD) { calls::plainly!(borrow(c), room); };
+    when(room != held::NO-WORD) { push!(borrow(c.args), room); push!(borrow(c.flags), as[u32](first)); };
     when(bridged and not(function?(llvm::LLVMGetCalledValue(i)))) { calls::plainly!(borrow(c), held::word(s, held::value(s, llvm::LLVMGetCalledValue(i)))); };
     for k in range(0, as[i64](llvm::LLVMGetNumArgOperands(i))) {
       bind { given = held::value(s, llvm::LLVMGetOperand(i, as[u32](k))); } { bind { t = if(bridged, given.type, passed-as(s, given.type, callee)); x = if(t == given.type, given, held::apply1(s, ops::BITCAST, t, given, 0)); } {
@@ -293,7 +302,7 @@ fn call-with(s: ref[held::State], i: ref[llvm::LLVMOpaqueValue], callee: ref[llv
     # to tell them apart, and the next in the register after.
     bind { pads = not(llvm::no-block?(unwind)); var at = list[i64]; } {
       when(pads) { set action = pad-action(s, landing-pad(unwind)); };
-      set action = expect-results!(s, t, borrow(c), borrow(at), pads, llvm::LLVMGetInstructionCallConv(i) == foreign::CONVENTION-FAST, action);
+      set action = expect-results!(s, t, borrow(c), borrow(at), pads, foreign::three-reals?(llvm::LLVMGetInstructionCallConv(i)), action);
       bind { direct = function?(callee); } {
         bind { # What is called may end by a call that wants another room for its
                # arguments, and the stack pointer is then not left where it was.
@@ -318,9 +327,11 @@ fn call-with(s: ref[held::State], i: ref[llvm::LLVMOpaqueValue], callee: ref[llv
     };
   };
 }
-fn expect-results!(s: ref[held::State], t: u32, c: mut[calls::Call], at: mut[list[i64]], pads: bool, fast: bool, how: i64) -> i64 {
-  calls::held-back!(s, t, pads, fast);
-  bind { var action = how; var integers = 0; } {
+# Which of them each word of the value is goes onto `at`; less than none for one on
+# the x87 stack.
+fn expect-results!(s: ref[held::State], t: u32, c: mut[calls::Call], at: mut[list[i64]], pads: bool, three: bool, how: i64) -> i64 {
+  bind { var action = how; var integers = 0; var places = list[i64]; } {
+    calls::placed!(s, t, three, borrow(places));
     when(pads) {
       push!(borrow(c.results), as[u8](cop::T-I64));
       push!(borrow(c.results), as[u8](cop::T-I64));
@@ -328,8 +339,9 @@ fn expect-results!(s: ref[held::State], t: u32, c: mut[calls::Call], at: mut[lis
     for k in range(0, held::words(s, t)) {
       bind { kind = calls::crosses-as(s, t, k); } {
         choose {
+          places[k] != calls::IN-REGISTER => push!(borrow(at), 0 - places[k]);
           pads and kind == cop::T-I64 and integers == 0 => do { push!(borrow(at), 0); set integers = 1; };
-          pads and kind == cop::T-I128 => do { push!(borrow(at), 0); push!(borrow(c.results), as[u8](cop::T-I64)); set action = action | 4; };
+          pads and kind == cop::T-I128 => do { push!(borrow(at), len(c.results)); push!(borrow(c.results), as[u8](cop::T-I64)); set action = action | 4; };
           else => do {
             when(pads and kind == cop::T-I64) { set action = action | 4; };
             push!(borrow(at), len(c.results));
@@ -338,16 +350,19 @@ fn expect-results!(s: ref[held::State], t: u32, c: mut[calls::Call], at: mut[lis
         };
       };
     };
+    free!(borrow(places));
     action;
   };
 }
 fn results(s: ref[held::State], t: u32, made: u32, at: mut[list[i64]], pads: bool) -> held::Held {
   bind { var all = list[u32]; } {
     for k in range(0, held::words(s, t)) {
-      push!(borrow(all),
-            if(pads and calls::crosses-as(s, t, k) == cop::T-I128,
-               held::emit(s, cop::OP-PAIR, cop::T-I128, to::result(s.h, made, 0), to::result(s.h, made, 2), held::NO-WORD, 0, 0),
-               calls::crossed(s, t, k, to::result(s.h, made, at[k]))));
+      push!(borrow(all), choose {
+        at[k] < 0 => x87::narrowed(s, calls::crosses-as(s, t, k), x87::taken(s));
+        pads and calls::crosses-as(s, t, k) == cop::T-I128 =>
+          held::emit(s, cop::OP-PAIR, cop::T-I128, to::result(s.h, made, 0), to::result(s.h, made, at[k]), held::NO-WORD, 0, 0);
+        else => calls::crossed(s, t, k, to::result(s.h, made, at[k]));
+      });
     };
     bind { x = if(held::words(s, t) == 0, held::none(), held::gather(s, t, span-of(all))); } { free!(borrow(all)); x; };
   };
@@ -356,13 +371,20 @@ fn results(s: ref[held::State], t: u32, made: u32, at: mut[list[i64]], pads: boo
 # ---------------------------------------------------------------- the end of a block
 
 fn returned!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue], i: ref[llvm::LLVMOpaqueValue]) -> void {
-  if(llvm::LLVMGetNumOperands(i) == typed[i32](0), to::ret(s.h, held::NO-WORD),
-     bind { x = held::value(s, llvm::LLVMGetOperand(i, typed[u32](0))); var c = calls::new-call(); } {
-       calls::held-back!(s, x.type, false, llvm::LLVMGetFunctionCallConv(f) == foreign::CONVENTION-FAST);
-       calls::pass!(s, borrow(c), x, attribute?(f, s.numbers.attributes.signext, 0), 0);
-       to::returns(s.h, len(c.args), calls::first-of(borrow(c.args)));
-       calls::release!(borrow(c));
-     });
+  if(llvm::LLVMGetNumOperands(i) == typed[i32](0), to::ret(s.h, held::NO-WORD), bind { x = held::value(s, llvm::LLVMGetOperand(i, typed[u32](0))); } {
+    if(s.hidden != held::NO-WORD, do { memory::stored(s, s.hidden, x, 0); to::ret(s.h, held::NO-WORD); },
+       bind { var c = calls::new-call(); var places = list[i64]; var stacked = list[u32]; var kept = list[u32]; } {
+         calls::placed!(s, x.type, foreign::three-reals?(llvm::LLVMGetFunctionCallConv(f)), borrow(places));
+         calls::pass!(s, borrow(c), x, attribute?(f, s.numbers.attributes.signext, 0), 0);
+         for k in range(0, len(places)) {
+           if(places[k] == calls::IN-REGISTER, push!(borrow(kept), c.args[k]), push!(borrow(stacked), x87::widened(s, calls::crosses-as(s, x.type, k), c.args[k])));
+         };
+         for k in range(0, len(stacked)) { x87::give!(s, stacked[len(stacked) - 1 - k]); };
+         to::returns(s.h, len(kept), calls::first-of(borrow(kept)));
+         free!(borrow(places)); free!(borrow(stacked)); free!(borrow(kept));
+         calls::release!(borrow(c));
+       });
+  });
 }
 
 fn switched!(s: ref[held::State], i: ref[llvm::LLVMOpaqueValue]) -> void {
@@ -526,7 +548,10 @@ fn ours-alone?(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue]) -> bool = fun
 # Few arguments are one, so that is asked first: the callee's every use says the rest.
 fn passed-as(s: ref[held::State], t: u32, to: ref[llvm::LLVMOpaqueValue]) -> u32 = if(held::mask(s, t) and ours-alone?(s, to), held::int(s, held::held-bits(s, t)), t);
 
+fn hides-result?(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue]) -> bool =
+  calls::in-memory?(s, held::llvm-type(s, llvm::LLVMGetReturnType(llvm::LLVMGlobalGetValueType(f))), foreign::three-reals?(llvm::LLVMGetFunctionCallConv(f)));
 fn parameters!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue]) -> void {
+  set s.hidden = if(hides-result?(s, f), to::arg(s.h, cop::T-I64, as[u32](calls::RECORD-RESULT)), held::NO-WORD);
   for i in range(0, as[i64](llvm::LLVMCountParams(f))) {
     bind { a = llvm::LLVMGetParam(f, as[u32](i)); var all = list[u32]; } {
       bind { t = passed-as(s, held::llvm-type(s, llvm::LLVMTypeOf(a)), f); sign = attribute?(f, s.numbers.attributes.signext, i + 1); } {

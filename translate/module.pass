@@ -233,7 +233,7 @@ fn declare-variables!(s: ref[held::State], nameless: bool) -> void {
 fn of-callee?(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue], at: i64) -> bool =
   walk::attribute?(f, s.numbers.attributes.sret, at) or walk::attribute?(f, s.numbers.attributes.dead-on-return, at);
 fn promise!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue]) -> void {
-  bind { var sole = typed[u64](0); var unwritten = typed[u64](0); var lets-go = typed[u64](0); var forgets = typed[u64](0); var at = 0; } {
+  bind { var sole = typed[u64](0); var unwritten = typed[u64](0); var lets-go = typed[u64](0); var forgets = typed[u64](0); var at = if(walk::hides-result?(s, f), 1, 0); } {
     for i in range(0, as[i64](llvm::LLVMCountParams(f))) {
       bind { t = held::llvm-type(s, llvm::LLVMTypeOf(llvm::LLVMGetParam(f, as[u32](i)))); } {
         when(held::kind(s, t) == held::K-POINTER and at < 64) {
