@@ -99,6 +99,60 @@ def several():
             assert got == want and len(got.split()) == count, f"functions by {f}, calls by {m}"
 
 
+def cold():
+    """Functions of LLVM's coldcc and calls of them, by name, by pointer and by invoke, each side by clang and by us; by us alone on arm64, where LLVM has none.
+    What is called wipes every register C lets it, and on x86-64 a caller of clang's counts on almost all being kept."""
+    name = folder / "cold"
+    results = ["i64", "i32", "ptr", "void"]
+    head = f'target triple = "{here}"\n'
+    given, wanted, body = ["declare void @wipe()"], [], []
+    for k, t in enumerate(results):
+        made = {"i64": " ret i64 %y", "i32": " %z = trunc i64 %y to i32\n ret i32 %z", "ptr": " %z = inttoptr i64 %y to ptr\n ret ptr %z",
+                "void": " store i64 %y, ptr @left\n ret void"}[t]
+        given.append(f"define coldcc {t} @f{k}(i64 %x, double %d) noinline {{\n call void @wipe()\n %i = fptosi double %d to i64\n %y = add i64 %x, %i\n{made}\n}}")
+        wanted.append(f"declare coldcc {t} @f{k}(i64, double)")
+        for way in ("name", "pointer", "invoke"):
+            live = range(12)
+            lines = [f"define i64 @{way}{k}(ptr %p) personality ptr @rust_eh_personality {{"]
+            lines += [f" %a{j}.p = getelementptr i64, ptr %p, i64 {j}\n %a{j} = load volatile i64, ptr %a{j}.p\n %b{j} = sitofp i64 %a{j} to double" for j in live]
+            lines.append(f" %at = load volatile ptr, ptr @to{k}")
+            call = f"coldcc {t} {'%at' if way == 'pointer' else f'@f{k}'}(i64 %a3, double %b4)"
+            got = "" if t == "void" else "%r = "
+            if way == "invoke":
+                lines.append(f" {got}invoke {call} to label %on unwind label %off\noff:\n %z = landingpad {{ ptr, i32 }} cleanup\n resume {{ ptr, i32 }} %z\non:")
+            else:
+                lines.append(f" {got}call {call}")
+            lines.append({"i64": " %s0 = add i64 %r, 0", "i32": " %s0 = zext i32 %r to i64", "ptr": " %s0 = ptrtoint ptr %r to i64", "void": " %s0 = load i64, ptr @left"}[t])
+            lines += [f" %m{j} = mul i64 %s{j}, 31\n %n{j} = add i64 %m{j}, %a{j}\n %o{j} = fptosi double %b{j} to i64\n %q{j} = mul i64 %n{j}, 31\n %s{j + 1} = add i64 %q{j}, %o{j}" for j in live]
+            body.append("\n".join(lines) + f"\n ret i64 %s{len(live)}\n}}\n")
+    pointers = "\n".join(f"@to{k} = global ptr @f{k}" for k in range(len(results)))
+    Path(f"{name}.f.ll").write_text(head + "@left = global i64 0\n" + "\n".join(given))
+    Path(f"{name}.m.ll").write_text(head + "@left = external global i64\ndeclare i32 @rust_eh_personality(...)\n" + pointers + "\n" + "\n".join(wanted + body))
+    ways = [f"{way}{k}" for k in range(len(results)) for way in ("name", "pointer", "invoke")]
+    registers = [f"x{n}" for n in range(18)] + [f"v{n}" for n in (*range(8), *range(16, 32))] if arm else \
+        "rax rcx rdx rsi rdi r8 r9 r10 r11".split() + [f"xmm{n}" for n in range(16)]
+    zero = "".join(f"mov {r}, #-1;" if r[0] == "x" else f"movi {r}.2d, #0;" for r in registers) if arm else \
+        "".join(f"mov $-1, %%{r};" if r[0] == "r" else f"pcmpeqd %%{r}, %%{r};" for r in registers)
+    Path(f"{name}.c").write_text("#include <stdio.h>\nint rust_eh_personality(void) { return 8; }\n"
+                                 f'void wipe(void) {{ __asm__ volatile("{zero}" ::: {", ".join(chr(34) + r + chr(34) for r in registers)}); }}\n'
+                                 + "".join(f"long {w}(long *);\n" for w in ways) + "int main(void) {\n  long p[12];\n  for (int k = 0; k < 12; k++) p[k] = 1000 + 77 * k;\n"
+                                 + "".join(f'  printf("%lx\\n", {w}(p));\n' for w in ways) + "}\n")
+    run(clang, "-O1", "-c", f"{name}.c", "-o", f"{name}.main.o")
+    for part in "fm":
+        if not arm:
+            run(clang, "-w", "-O2", "-c", f"{name}.{part}.ll", "-o", f"{name}.{part}.clang.o")
+        for level in "02":
+            run(tool, f"-O{level}", f"{name}.{part}.ll", "-o", f"{name}.{part}.{level}.o")
+    sides = ("0", "2") if arm else ("clang", "0", "2")
+    want = None
+    for f in sides:
+        for m in sides:
+            run(clang, f"{name}.f.{f}.o", f"{name}.m.{m}.o", f"{name}.main.o", "-o", f"{name}.{f}{m}")
+            got = run(f"{name}.{f}{m}")
+            want = want or got
+            assert got == want and len(got.split()) == len(ways), f"functions by {f}, calls by {m}\n{want}\n{got}"
+
+
 def zig(source, level, mode):
     name = folder / f"{source.stem}{level}{mode}"
     name.mkdir()
@@ -225,6 +279,7 @@ MANY = "{ " + ", ".join(["i64"] * 9) + " }"
 REALS = "{ " + ", ".join(["double"] * (9 if arm else 3)) + " }"
 jobs = {"library": (library,),
         "several results": (several,),
+        "coldcc": (cold,),
         "a rotate by a number spread to every lane": (spread,),
         "refuses more results than registers": (refused, f"define {MANY} @f() {{\n ret {MANY} zeroinitializer\n}}\n", "result of more values"),
         "refuses more floating results than registers": (refused, f"define {REALS} @f() {{\n ret {REALS} zeroinitializer\n}}\n", "result of more values"),
@@ -234,6 +289,8 @@ jobs = {"library": (library,),
         "refuses x87's numbers": (refused, "define void @f(ptr %p) {\n %x = load x86_fp80, ptr %p\n %y = fadd x86_fp80 %x, %x\n store x86_fp80 %y, ptr %p\n ret void\n}\n", "x86_fp80"),
         "refuses records of x87's numbers": (refused, "define void @f(ptr %p, ptr %q) {\n %x = load { i64, x86_fp80 }, ptr %p\n store { i64, x86_fp80 } %x, ptr %q\n ret void\n}\n", "x86_fp80")}
 if not arm:
+    jobs["refuses a coldcc result LLVM's functions lose"] = (refused, "define coldcc double @f(double %x) {\n ret double %x\n}\n", "result that no coldcc function called from elsewhere can give")
+    jobs["refuses an alias of a coldcc function"] = (refused, "@g = alias i64 (i64), ptr @f\ndefine coldcc i64 @f(i64 %x) {\n ret i64 %x\n}\n", "alias of a function with another convention")
     jobs["a wide vector across a call, AVX from --cpu"] = (wide_calls, "nounwind", ["--cpu", "x86-64-v3"])
     jobs["a wide vector across a call, AVX from target-cpu"] = (wide_calls, '"target-cpu"="x86-64-v3"', [])
     jobs["a wide vector across a call, AVX from +avx2"] = (wide_calls, '"target-features"="+avx2"', [])

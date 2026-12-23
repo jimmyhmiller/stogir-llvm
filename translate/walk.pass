@@ -56,7 +56,7 @@ fn quiet?(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue], depth: i64) -> boo
     true?(llvm::LLVMIsDeclaration(f)) => do {
       bind { r = to::library-routine?(llvm::name-text(f)); } { held::facts-known-set!(s, key, if(r, typed[u32](1), typed[u32](0))); r; };
     };
-    not(local?(f)) => false;
+    not(calls::local?(f)) => false;
     else => do {
       held::facts-known-set!(s, key, typed[u32](0));
       bind { r = throws-nothing?(s, f, depth); } { when(r) { held::facts-known-set!(s, key, typed[u32](1)); }; r; };
@@ -79,7 +79,6 @@ fn throws-nothing?(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue], depth: i6
     r;
   };
 }
-fn local?(f: ref[llvm::LLVMOpaqueValue]) -> bool = let l = llvm::LLVMGetLinkage(f) in l == llvm::LLVMInternalLinkage or l == llvm::LLVMPrivateLinkage;
 
 # An invoke that does not throw is a call, and its landing pad is not reached by it.
 fn plain-invoke?(s: ref[held::State], i: ref[llvm::LLVMOpaqueValue]) -> bool { s.level >= 2 and quiet-call?(s, i, 0); }
@@ -225,9 +224,7 @@ fn former(s: ref[held::State], name: String) -> i64 { bind { var r = 0 - 1; } { 
 
 fn must-end?(i: ref[llvm::LLVMOpaqueValue]) -> bool =
   llvm::LLVMGetInstructionOpcode(i) == llvm::LLVMCall and llvm::LLVMGetTailCallKind(i) == llvm::LLVMTailCallKindMustTail;
-fn ours?(i: ref[llvm::LLVMOpaqueValue], callee: ref[llvm::LLVMOpaqueValue]) -> bool = let how = llvm::LLVMGetInstructionCallConv(i) in
-  foreign::cs?(how) or foreign::as-ours?(how) or (foreign::within?(how) and function?(callee) and llvm::LLVMGetFunctionCallConv(callee) == how
-                          and (local?(callee) or llvm::LLVMGetVisibility(callee) == llvm::LLVMHiddenVisibility));
+fn ours?(i: ref[llvm::LLVMOpaqueValue]) -> bool = not(foreign::foreign?(llvm::LLVMGetInstructionCallConv(i)));
 
 # What a landing pad does with an exception, as rustc's personality knows it: 1
 # cleans up and goes on, 2 lets none out, 3 catches all. The first clause says: either
@@ -271,7 +268,7 @@ fn call-with(s: ref[held::State], i: ref[llvm::LLVMOpaqueValue], callee: ref[llv
     bridged = room != held::NO-WORD and not(assembly?(i));
     var action = if(s.level >= 2 and llvm::no-block?(unwind) and quiet-call?(s, i, 0), calls::QUIET, 0);
   } {
-    unless(((ours?(i, callee) and not(foreign::wide-call?(s, i))) or bridged) and llvm::LLVMGetNumOperandBundles(i) == typed[u32](0)
+    unless(((ours?(i) and not(foreign::wide-call?(s, i))) or bridged) and llvm::LLVMGetNumOperandBundles(i) == typed[u32](0)
            and calls::passable?(s, t)) {
       held::fault!(s, "call", i);
     };
@@ -524,10 +521,10 @@ fn false?(x: ref[llvm::LLVMOpaqueValue]) -> bool = llvm::LLVMGetValueKind(x) == 
 
 # Whether nobody but this module's own calls by name can call `f`, so that how its
 # arguments are passed is ours to say.
-fn ours-alone?(f: ref[llvm::LLVMOpaqueValue]) -> bool = function?(f) and local?(f) and only-called?(f);
+fn ours-alone?(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue]) -> bool = function?(f) and calls::local?(f) and calls::only-called?(f) and not(foreign::turned?(s, f));
 # A vector of bits is in no register for arguments: such a function has it as an integer.
 # Few arguments are one, so that is asked first: the callee's every use says the rest.
-fn passed-as(s: ref[held::State], t: u32, to: ref[llvm::LLVMOpaqueValue]) -> u32 = if(held::mask(s, t) and ours-alone?(to), held::int(s, held::held-bits(s, t)), t);
+fn passed-as(s: ref[held::State], t: u32, to: ref[llvm::LLVMOpaqueValue]) -> u32 = if(held::mask(s, t) and ours-alone?(s, to), held::int(s, held::held-bits(s, t)), t);
 
 fn parameters!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue]) -> void {
   for i in range(0, as[i64](llvm::LLVMCountParams(f))) {
@@ -598,7 +595,7 @@ fn check-attributes!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue], bridged
     free!(borrow(all));
   };
   when(foreign::as-ours?(llvm::LLVMGetFunctionCallConv(f))) { set s.ours-alone = true; };
-  unless(bridged or foreign::cs?(llvm::LLVMGetFunctionCallConv(f)) or foreign::as-ours?(llvm::LLVMGetFunctionCallConv(f)) or foreign::within?(llvm::LLVMGetFunctionCallConv(f))) {
+  when(not(bridged) and foreign::foreign?(llvm::LLVMGetFunctionCallConv(f))) {
     held::fault!(s, "convention of calls", f);
   };
   when(true?(llvm::LLVMHasPrefixData(f)) or true?(llvm::LLVMHasPrologueData(f))) {
@@ -607,28 +604,12 @@ fn check-attributes!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue], bridged
 }
 fn understood-kind?(s: ref[held::State], kind: u32) -> bool = (any k in range(0, len(s.numbers.understood)) : s.numbers.understood[k] == kind);
 
-# Whether every use of a function is a call of it as what it is.
-fn only-called?(f: ref[llvm::LLVMOpaqueValue]) -> bool {
-  bind { var u = llvm::LLVMGetFirstUse(f); var r = true; } {
-    while(r and not(llvm::no-use?(u))) {
-      bind { i = llvm::LLVMGetUser(u); } {
-        unless(call-of?(i, f)) { set r = false; };
-      };
-      set u = llvm::LLVMGetNextUse(u);
-    };
-    r;
-  };
-}
-fn call-of?(i: ref[llvm::LLVMOpaqueValue], f: ref[llvm::LLVMOpaqueValue]) -> bool =
-  llvm::LLVMGetValueKind(i) == llvm::LLVMInstructionValueKind
-    and (llvm::LLVMGetInstructionOpcode(i) == llvm::LLVMCall or llvm::LLVMGetInstructionOpcode(i) == llvm::LLVMInvoke)
-    and llvm::LLVMGetCalledValue(i) == f and not(any k in range(0, as[i64](llvm::LLVMGetNumArgOperands(i))) : llvm::LLVMGetOperand(i, as[u32](k)) == f);
 # Whether some call of it is not to be replaced by its body, or is of another type.
 fn kept-apart?(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue]) -> bool {
   bind { var u = llvm::LLVMGetFirstUse(f); var r = false; } {
     while(not(r) and not(llvm::no-use?(u))) {
       bind { i = llvm::LLVMGetUser(u); } {
-        when(call-of?(i, f) and (llvm::LLVMGetCalledFunctionType(i) != llvm::LLVMGlobalGetValueType(f) or call-attribute?(i, s.numbers.attributes.noinline, OF-FUNCTION))) { set r = true; };
+        when(calls::call-of?(i, f) and (llvm::LLVMGetCalledFunctionType(i) != llvm::LLVMGlobalGetValueType(f) or call-attribute?(i, s.numbers.attributes.noinline, OF-FUNCTION))) { set r = true; };
       };
       set u = llvm::LLVMGetNextUse(u);
     };
@@ -677,5 +658,5 @@ fn finish!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue], symbol: u32, hand
     flag(attribute?(f, s.numbers.attributes.alwaysinline, OF-FUNCTION)),
     flag(attribute?(f, s.numbers.attributes.inlinehint, OF-FUNCTION)),
     flag(attribute?(f, s.numbers.attributes.optsize, OF-FUNCTION) or attribute?(f, s.numbers.attributes.minsize, OF-FUNCTION)),
-    flag(local?(f) and not(kept) and only-called?(f)), text, as[i64](llvm::LLVMGetAlignment(f)));
+    flag(calls::local?(f) and not(kept) and calls::only-called?(f)), text, as[i64](llvm::LLVMGetAlignment(f)));
 }

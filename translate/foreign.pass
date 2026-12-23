@@ -12,6 +12,7 @@
 library
 
 use "native-backend.target" as target;
+use "native.cir-ops" as cop;
 use "stogir-llvm.assembler" as text;
 use "stogir-llvm.bridge" as to;
 use "stogir-llvm.calls" as calls;
@@ -21,8 +22,6 @@ use "stogir-llvm.object" as object;
 
 # ---------------------------------------------------------------- which are C's here
 
-# What LLVM may choose for a function no one outside sees is C's convention here,
-# so a call by it is one only of a function that is here.
 const CONVENTION-C = typed[u32](0);
 const CONVENTION-FAST = typed[u32](8);
 const CONVENTION-COLD = typed[u32](9);
@@ -35,9 +34,14 @@ const CONVENTION-PRESERVE-MOST = typed[u32](14);
 const CONVENTION-PRESERVE-NONE = typed[u32](21);
 const CONVENTION-TAIL = typed[u32](18);
 # LLVM's fastcc is C's on both machines: the code it makes for the two is the same.
-fn cs?(how: u32) -> bool = how == CONVENTION-C or how == CONVENTION-FAST or (target::x64?() and how == CONVENTION-SYSTEM-V);
+# So is coldcc on arm64, where LLVM makes no code for it, and nothing else can call it.
+fn cs?(how: u32) -> bool = how == CONVENTION-C or how == CONVENTION-FAST or how == if(target::x64?(), CONVENTION-SYSTEM-V, CONVENTION-COLD);
 fn as-ours?(how: u32) -> bool = how == CONVENTION-PRESERVE-MOST or how == CONVENTION-PRESERVE-NONE or how == CONVENTION-TAIL;
-fn within?(how: u32) -> bool = how == CONVENTION-COLD;
+# On x86-64 coldcc keeps nearly every register for who calls. A call by it is right as
+# one of C's, which counts on fewer. A function has to keep them if someone calls it who
+# counts on that: one that is only called by name, here, is C's as well.
+fn within?(how: u32) -> bool = how == CONVENTION-COLD and target::x64?();
+fn keeps-more?(f: ref[llvm::LLVMOpaqueValue]) -> bool = within?(llvm::LLVMGetFunctionCallConv(f)) and not(calls::local?(f) and calls::only-called?(f));
 fn foreign?(how: u32) -> bool = not(cs?(how) or as-ours?(how) or within?(how));
 
 # How many of 128 bits a value of type `t` is in between the two sides.
@@ -170,7 +174,7 @@ const UNWINDS = typed[u64](2);      # tables for every instruction, as rustc ask
 fn begin!(s: ref[held::State]) -> void {
   bind { var f = llvm::LLVMGetFirstFunction(s.module); var all = list[ref[llvm::LLVMOpaqueValue]]; } {
     while(not(llvm::nothing?(f))) {
-      when(llvm::LLVMGetIntrinsicID(f) == typed[u32](0) and (foreign?(llvm::LLVMGetFunctionCallConv(f)) or wide-function?(s, f)) and llvm::LLVMIsDeclaration(f) == typed[i32](0) and llvm::LLVMGetLinkage(f) != llvm::LLVMAvailableExternallyLinkage) { push!(borrow(all), f); };
+      when(llvm::LLVMGetIntrinsicID(f) == typed[u32](0) and (foreign?(llvm::LLVMGetFunctionCallConv(f)) or keeps-more?(f) or wide-function?(s, f)) and llvm::LLVMIsDeclaration(f) == typed[i32](0) and llvm::LLVMGetLinkage(f) != llvm::LLVMAvailableExternallyLinkage) { push!(borrow(all), f); };
       set f = llvm::LLVMGetNextFunction(f);
     };
     for x in all { turn!(s, x); };
@@ -178,12 +182,27 @@ fn begin!(s: ref[held::State]) -> void {
   };
 }
 fn turn!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue]) -> void {
+  # LLVM restores even the registers its coldcc functions give results in, but for one.
+  bind { t = held::llvm-type(s, llvm::LLVMGetReturnType(llvm::LLVMGlobalGetValueType(f))); } {
+    unless(not(keeps-more?(f)) or held::words(s, t) == 0 or (held::words(s, t) == 1 and calls::crosses-as(s, t, 0) == cop::T-I64)) {
+      held::fault!(s, "result that no coldcc function called from elsewhere can give", f);
+    };
+  };
+  bind { var a = llvm::LLVMGetFirstGlobalAlias(s.module); } {
+    while(not(llvm::nothing?(a))) {
+      when(llvm::LLVMAliasGetAliasee(a) == f) { held::fault!(s, "alias of a function with another convention of calls", f); };
+      set a = llvm::LLVMGetNextGlobalAlias(a);
+    };
+  };
   bind { name = text::copied(llvm::name-text(f)); how = llvm::LLVMGetFunctionCallConv(f); linkage = llvm::LLVMGetLinkage(f); seen = llvm::LLVMGetVisibility(f); type = llvm::LLVMGlobalGetValueType(f); } {
     bind { rest = text::numbered(REST, len(s.turned)); kept = llvm::kept-name(name); } {
       llvm::rename!(f, rest);
       bind { stands = llvm::LLVMAddFunction(s.module, kept, type); enters = llvm::LLVMAddFunction(beside(s), kept, type); within = llvm::LLVMAddFunction(beside(s), llvm::kept-name(rest), between(s, type)); } {
         llvm::LLVMSetFunctionCallConv(stands, how);
-        llvm::LLVMReplaceAllUsesWith(f, stands);
+        bind { direct = keeps-more?(f) and not(wide-function?(s, f)) and stays?(s, f); } {
+          llvm::LLVMReplaceAllUsesWith(f, stands);
+          when(direct) { call-directly!(stands, f); };
+        };
         llvm::LLVMSetVisibility(within, llvm::LLVMHiddenVisibility);
         enter!(s, f, enters, within, type, between(s, type));
         llvm::LLVMSetFunctionCallConv(enters, how);
@@ -194,6 +213,21 @@ fn turn!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue]) -> void {
         # The other module is the only one to call it, perhaps.
         held::facts-known-set!(s, llvm::address-of(f), typed[u32](1));
         push!(borrow(s.turned), make held::Turned { of = f; stands = stands; how = how; linkage = linkage; seen = seen; });
+      };
+    };
+  };
+}
+# Whether what is called by its name is this function, whatever else is linked.
+fn stays?(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue]) -> bool = let l = llvm::LLVMGetLinkage(f) in
+  calls::local?(f) or (l == llvm::LLVMExternalLinkage and (not(s.shared) or llvm::LLVMGetVisibility(f) != llvm::LLVMDefaultVisibility));
+# Each call of `stands` as what it is calls `f`, which it stands for: from code that
+# is compiled here no more is asked of it than C's convention does.
+fn call-directly!(stands: ref[llvm::LLVMOpaqueValue], f: ref[llvm::LLVMOpaqueValue]) -> void {
+  bind { var u = llvm::LLVMGetFirstUse(stands); } {
+    while(not(llvm::no-use?(u))) {
+      bind { i = llvm::LLVMGetUser(u); } {
+        set u = llvm::LLVMGetNextUse(u);
+        when(calls::call-of?(i, stands)) { llvm::LLVMSetOperand(i, as[u32](llvm::LLVMGetNumOperands(i) - typed[i32](1)), f); };
       };
     };
   };

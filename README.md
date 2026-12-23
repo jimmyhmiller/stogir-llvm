@@ -25,7 +25,6 @@ is listed; nothing is left out silently. Known to be missing:
 
 * C++ exceptions. Rust's unwinding works.
 * Stack protectors. `--ignore-stack-protector` compiles without them.
-* `coldcc` calls through a pointer or to another module.
 * Results of more values than there are registers to return them in: 8 integers and
   8 floating on arm64; 3 integers, 2 floating (3 for `fastcc`) and 4 vectors on x86-64.
 

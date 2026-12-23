@@ -179,6 +179,26 @@ fn taken(s: ref[held::State], t: u32, call: u32, first: i64) -> held::Held {
   };
 }
 
+# ---------------------------------------------------------------- who calls a function
+
+fn local?(f: ref[llvm::LLVMOpaqueValue]) -> bool = let l = llvm::LLVMGetLinkage(f) in l == llvm::LLVMInternalLinkage or l == llvm::LLVMPrivateLinkage;
+# Whether every use of a function is a call of it as what it is.
+fn only-called?(f: ref[llvm::LLVMOpaqueValue]) -> bool {
+  bind { var u = llvm::LLVMGetFirstUse(f); var r = true; } {
+    while(r and not(llvm::no-use?(u))) {
+      bind { i = llvm::LLVMGetUser(u); } {
+        unless(call-of?(i, f)) { set r = false; };
+      };
+      set u = llvm::LLVMGetNextUse(u);
+    };
+    r;
+  };
+}
+fn call-of?(i: ref[llvm::LLVMOpaqueValue], f: ref[llvm::LLVMOpaqueValue]) -> bool =
+  llvm::LLVMGetValueKind(i) == llvm::LLVMInstructionValueKind
+    and (llvm::LLVMGetInstructionOpcode(i) == llvm::LLVMCall or llvm::LLVMGetInstructionOpcode(i) == llvm::LLVMInvoke)
+    and llvm::LLVMGetCalledValue(i) == f and not(any k in range(0, as[i64](llvm::LLVMGetNumArgOperands(i))) : llvm::LLVMGetOperand(i, as[u32](k)) == f);
+
 # ---------------------------------------------------------------- the runtime's routines
 
 # The symbol of `name`, a function of the C library or of the compiler's runtime.
