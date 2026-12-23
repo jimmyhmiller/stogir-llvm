@@ -184,7 +184,8 @@ record State {
   numbers: ref[Numbers] = numbers();
   in-two: bool;          # debugging information is in a part for the linker and another
   wide: bool;            # the function in hand has registers of more than 128 bits
-  ours-alone: bool;      # a call is made as LLVM would not make it
+  own-conventions: bool;      # every module with calls that LLVM makes otherwise is compiled here (foreign.pass),
+  between-compilers: bool;    # and whether one was refused as nobody said so
   folding: bool;         # functions whose code is the same may be one (stogir-llvm.same)
   # What is known of the module's functions and variables, by address: which have
   # to be kept though nothing here refers to them (1), and for the linker too (2);

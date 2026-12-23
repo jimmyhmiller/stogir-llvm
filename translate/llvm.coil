@@ -97,10 +97,12 @@
   (let [copy (String::copy (malloc-allocator) (cast (slice u8) (str/from-cstr text)))]
     (LLVMDisposeMessage text)
     copy))
-;;; `why`, and the value `v` it is about, if there is one.
+;;; `why`, and the value `v` it is about, if there is one: of a function, from its own line on.
 (defn described [(why String) (v (ptr LLVMOpaqueValue))] (-> String)
   (if (nothing? v) (String::copy (malloc-allocator) (cast (slice u8) why))
-      (let [text (taken (LLVMPrintValueToString v)) all (str/format (malloc-allocator) "{}: {}" why text)]
+      (let [text (taken (LLVMPrintValueToString v)) 
+            start (match (find text "\ndefine ") (Some [at] at) (None [] (match (find text "\ndeclare ") (Some [at] at) (None [] 0))))
+            all (str/format (malloc-allocator) "{}: {}" why (sub text start (len text)))]
         (String::free! (malloc-allocator) text)
         all)))
 

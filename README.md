@@ -24,6 +24,9 @@ kind. IR with something Stogir has no translation for is refused, and what that 
 is listed; nothing is left out silently. Known to be missing:
 
 * C++ exceptions. Rust's unwinding works.
+* `tailcc` and `preserve_nonecc` between modules, and on arm64 `preserve_mostcc` functions
+  that others call: LLVM's code for these differs from Stogir's. `--own-conventions` says that
+  Stogir compiles every module that has them, and takes them.
 * Stack protectors. `--ignore-stack-protector` compiles without them.
 
 ## Tests

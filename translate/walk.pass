@@ -281,7 +281,7 @@ fn call-with(s: ref[held::State], i: ref[llvm::LLVMOpaqueValue], callee: ref[llv
            and calls::passable?(s, t)) {
       held::fault!(s, "call", i);
     };
-    when(foreign::as-ours?(llvm::LLVMGetInstructionCallConv(i))) { set s.ours-alone = true; };
+    foreign::check-call!(s, i);
     when(ends) { set action = action | calls::LAST | if(moves, calls::MOVES, 0); };
     when(room != held::NO-WORD) { push!(borrow(c.args), room); push!(borrow(c.flags), as[u32](first)); };
     when(bridged and not(function?(llvm::LLVMGetCalledValue(i)))) { calls::plainly!(borrow(c), held::word(s, held::value(s, llvm::LLVMGetCalledValue(i)))); };
@@ -619,7 +619,7 @@ fn check-attributes!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue], bridged
     };
     free!(borrow(all));
   };
-  when(foreign::as-ours?(llvm::LLVMGetFunctionCallConv(f))) { set s.ours-alone = true; };
+  foreign::check-definition!(s, f);
   when(not(bridged) and foreign::foreign?(llvm::LLVMGetFunctionCallConv(f))) {
     held::fault!(s, "convention of calls", f);
   };

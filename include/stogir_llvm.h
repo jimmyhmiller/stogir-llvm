@@ -10,6 +10,8 @@ extern "C" {
 typedef struct {
     char level;                  /* '0' '1' '2' '3' 's' 'z' */
     char ignore_stack_protector; /* compile functions that ask for one without it, not refuse them */
+    char own_conventions;        /* every module with a call or a function by tailcc, preserve_nonecc or
+                                    preserve_mostcc is compiled by Stogir: LLVM's code differs in these */
     int threads;
     const char *cpu;             /* as LLVM names it; NULL for the target's baseline */
     const char *features;        /* as LLVM writes them, "+lse,+crc"; NULL for the baseline */

@@ -32,8 +32,10 @@
 
 ;;; `level` is one of 0 1 2 3 s z. An empty `cpu` is the oldest the target has.
 ;;; `features` is as LLVM writes them: "+lse,+crc". With `unprotected`, a function
-;;; that asks for a stack protector is compiled without one, not refused.
-(defstruct Options [(level u8) (cpu String) (features String) (threads i64) (unprotected bool)])
+;;; that asks for a stack protector is compiled without one, not refused. `own-conventions`
+;;; says that every module that calls or defines a function of a convention that LLVM's
+;;; code and Stogir's do differently is compiled by this (translate/foreign.pass).
+(defstruct Options [(level u8) (cpu String) (features String) (threads i64) (unprotected bool) (own-conventions bool)])
 ;;; An object file, or why there is none. `error` is empty if there is one.
 (defstruct Object [(bytes (ptr u8)) (size i64) (error String)])
 
@@ -112,6 +114,8 @@
         (unless found (push! (mut kinds) (Kind :name name :count 1 :first fault)))))
     (str/format! (mut out) "no translation for")
     (for [k kinds] (str/format! (mut out) "\n  {} of {}" (.count k) (one-line (.first k))))
+    (when (.between-compilers s)
+      (str/format! (mut out) "\n  Code by LLVM and by Stogir disagree on these conventions. If Stogir compiles every module that calls or defines such functions, say --own-conventions."))
     (as-str out)))
 
 ;;; Changes `m`: it is not to be used after but to dispose of it. The bytes are
@@ -151,6 +155,7 @@
               (defer (held/release! (mut s)))
               (defer (foreign/end! (mut s)))
               (defer (debug/free-debug! (mut d)))
+              (set! (.own-conventions s) (.own-conventions o))
               (set! (.cpu s) (cond (= (.cpu o) "native") (llvm/host-cpu) (> (len (.cpu o)) 0) (.cpu o) (apple? triple) "apple-m1" (target/x64?) "x86-64" :else "generic"))
               ;; A CPU's features come from its name (translate/features.pass); "native"'s from the machine.
               (set! (.features s) (cond (= (.cpu o) "native") (str/format (malloc-allocator) "{},{}" (llvm/host-features) (.features o))

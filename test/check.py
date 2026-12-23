@@ -112,7 +112,8 @@ def several():
     for part in "fm":
         run(clang, "-w", "-O2", "-c", f"{name}.{part}.clang.ll", "-o", f"{name}.{part}.clang.o")
         for level in "02":
-            run(tool, f"-O{level}", f"{name}.{part}.ll", "-o", f"{name}.{part}.{level}.o")
+            # On arm64 a preserve_mostcc function of ours is LLVM's in where the result is, not in what it keeps.
+            run(tool, f"-O{level}", *(["--own-conventions"] if arm else []), f"{name}.{part}.ll", "-o", f"{name}.{part}.{level}.o")
     want = None
     for f in ("clang", "0", "2"):
         for m in ("clang", "0", "2"):
@@ -374,6 +375,65 @@ def refused(ir, why):
     assert r.returncode == 1 and why in r.stderr, r.stderr
 
 
+OWN_CALLEE = """
+define CONVENTION i64 @other(i64 %a, i64 %b, i64 %c, i64 %d, i64 %e, i64 %f, i64 %g, i64 %h) noinline {
+  %x = mul i64 %g, 10
+  %y = add i64 %x, %h
+  ret i64 %y
+}
+"""
+OWN_CALLER = """
+declare i32 @printf(ptr, ...)
+@say = private constant [5 x i8] c"%ld\\0A\\00"
+@table = internal constant [1 x ptr] [ptr @inside]
+declare CONVENTION i64 @other(i64, i64, i64, i64, i64, i64, i64, i64)
+define internal CONVENTION i64 @inside(i64 %a, i64 %b, i64 %c, i64 %d, i64 %e, i64 %f, i64 %g, i64 %h) noinline {
+  %x = mul i64 %h, 10
+  %y = add i64 %x, %g
+  ret i64 %y
+}
+define i64 @use(i64 %k) noinline {
+  %p = getelementptr [1 x ptr], ptr @table, i64 0, i64 %k
+  %f = load ptr, ptr %p
+  %a = call CONVENTION i64 @inside(i64 1, i64 2, i64 3, i64 4, i64 5, i64 6, i64 7, i64 8)
+  %b = call CONVENTION i64 %f(i64 1, i64 2, i64 3, i64 4, i64 5, i64 6, i64 3, i64 %a)
+  %c = CALLED
+  %d = add i64 %b, %c
+  ret i64 %d
+}
+define i32 @main() {
+  %x = call i64 @use(i64 0)
+  call i32 (ptr, ...) @printf(ptr @say, i64 %x)
+  ret i32 0
+}
+"""
+
+
+def own_conventions(convention):
+    """What LLVM's code does otherwise is refused between modules, unless all of it is said to be ours, and never within one."""
+    name = folder / f"own-{convention}"
+    callee = OWN_CALLEE.replace("CONVENTION", convention)
+    caller = OWN_CALLER.replace("CALLED", "call CONVENTION i64 @other(i64 1, i64 2, i64 3, i64 4, i64 5, i64 6, i64 7, i64 %b)").replace("CONVENTION", convention)
+    alone = OWN_CALLER.replace("CALLED", "add i64 1, 1").replace("CONVENTION", convention)
+    refused(callee, f"{convention} function that other modules can call: define {convention} i64 @other(")
+    refused(callee, "say --own-conventions")
+    refused(callee.replace("define ", "define internal ") + f"@seen = alias i64 (i64, i64, i64, i64, i64, i64, i64, i64), ptr @other\n", f"{convention} function that other modules can call")
+    if convention != "preserve_mostcc":
+        refused(caller, f"{convention} call of what may be in another module: %c = call {convention} i64 @other(")
+        refused(f"define i64 @f(ptr %p) {{\n %r = call {convention} i64 %p(i64 1)\n ret i64 %r\n}}\n", f"{convention} call of what may be in another module")
+    head = f'target triple = "{here}"\n'
+    for part, text in (("callee", callee), ("caller", caller), ("alone", alone)):
+        Path(f"{name}-{part}.ll").write_text(head + text)
+    for level in "02":
+        run(tool, f"-O{level}", f"{name}-alone.ll", "-o", f"{name}-alone.o")
+        run(clang, f"{name}-alone.o", "-o", f"{name}-alone")
+        assert run(f"{name}-alone") == "875\n", run(f"{name}-alone")
+        for part in ("callee", "caller"):
+            run(tool, f"-O{level}", "--own-conventions", f"{name}-{part}.ll", "-o", f"{name}-{part}.o")
+        run(clang, f"{name}-callee.o", f"{name}-caller.o", "-o", f"{name}-both")
+        assert run(f"{name}-both") == "1816\n", run(f"{name}-both")
+
+
 here = run(clang, "-print-target-triple").strip()
 other = "x86_64-unknown-linux-gnu" if here.startswith(("arm64", "aarch64")) else "aarch64-unknown-linux-gnu"
 arm = here.startswith(("arm64", "aarch64"))
@@ -381,11 +441,15 @@ jobs = {"library": (library,),
         "several results": (several,),
         "coldcc": (cold,),
         "a rotate by a number spread to every lane": (spread,),
+        "tailcc between modules": (own_conventions, "tailcc"),
+        "preserve_nonecc between modules": (own_conventions, "preserve_nonecc"),
         "refuses text that is no IR": (refused, "nonsense", "expected top-level entity"),
         "refuses another machine": (refused, f'target triple = "{other}"\n', "this build of Stogir is for"),
         "refuses a stack protector": (refused, "define void @f() ssp {\n ret void\n}\n", "attribute of a function"),
         "refuses x87's numbers": (refused, "define void @f(ptr %p) {\n %x = load x86_fp80, ptr %p\n %y = fadd x86_fp80 %x, %x\n store x86_fp80 %y, ptr %p\n ret void\n}\n", "x86_fp80"),
         "refuses records of x87's numbers": (refused, "define void @f(ptr %p, ptr %q) {\n %x = load { i64, x86_fp80 }, ptr %p\n store { i64, x86_fp80 } %x, ptr %q\n ret void\n}\n", "x86_fp80")}
+if arm:
+    jobs["preserve_mostcc between modules"] = (own_conventions, "preserve_mostcc")
 if not arm:
     jobs["preserve_mostcc"] = (cold, "preserve_mostcc")
     jobs["refuses a coldcc result LLVM's functions lose"] = (refused, "define coldcc double @f(double %x) {\n ret double %x\n}\n", "result that no coldcc function called from elsewhere can give")
