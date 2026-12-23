@@ -195,6 +195,7 @@ record State {
   # The block being filled, and where a function's unnamed arguments are.
   block: u32;
   variadic: u32 = NO-WORD;
+  hidden: u32 = NO-WORD;     # where it is to write its result, if that is in no register
   unnamed-words: list[u32];     # what came in the registers no named argument took,
   unnamed-whole: i64;           # and how many of those are integers
   # Whether others' symbols may take the place of what this defines for them.

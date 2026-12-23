@@ -1,0 +1,38 @@
+# The x87's numbers of 80 bits, which are in no register the back end gives out: each
+# is in memory, sixteen bytes of it, and an operation is of addresses (cir/cir.ops's X87).
+
+library
+
+use "native.cir-ops" as cop;
+use "stogir-llvm.bridge" as to;
+use "stogir-llvm.held" as held;
+
+# By their numbers there.
+const FROM-FLOAT = 5;
+const FROM-DOUBLE = 6;
+const TO-FLOAT = 8;
+const TO-DOUBLE = 9;
+const GIVE = 12;
+const TAKE = 13;
+
+fn do!(s: ref[held::State], what: i64, into: u32, a: u32, b: u32) -> void { held::emit(s, cop::OP-X87, cop::T-VOID, into, a, b, what, 0); }
+fn room(s: ref[held::State]) -> u32 = to::slot(s.h, 16, 16);
+
+# A float or a double as one of these, at the address it gives; and back.
+fn widened(s: ref[held::State], t: i64, x: u32) -> u32 {
+  bind { from = to::slot(s.h, 8, 8); into = room(s); size = if(t == cop::T-F32, 4, 8); } {
+    to::storemem(s.h, from, x, 0, size, typed[i32](0));
+    do!(s, if(t == cop::T-F32, FROM-FLOAT, FROM-DOUBLE), into, from, from);
+    into;
+  };
+}
+fn narrowed(s: ref[held::State], t: i64, at: u32) -> u32 {
+  bind { into = to::slot(s.h, 8, 8); size = if(t == cop::T-F32, 4, 8); } {
+    do!(s, if(t == cop::T-F32, TO-FLOAT, TO-DOUBLE), into, at, at);
+    to::loadmem(s.h, t, into, 0, size, typed[i32](0));
+  };
+}
+# The next that the call just made gave back, the first first.
+fn taken(s: ref[held::State]) -> u32 { bind { at = room(s); } { do!(s, TAKE, at, at, at); at; }; }
+# What the function gives back, the last first, and nothing else after but the return.
+fn give!(s: ref[held::State], at: u32) -> void { do!(s, GIVE, at, at, at); }

@@ -26,6 +26,7 @@ record Taken { whole: i64; real: i64; }
 construct Taken as none-taken();
 fn taken-by-named(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue]) -> Taken {
   bind { var r = none-taken(); } {
+    when(s.hidden != held::NO-WORD and target::x64?()) { set r.whole = 1; };
     for i in range(0, as[i64](llvm::LLVMCountParams(f))) {
       bind { t = held::llvm-type(s, llvm::LLVMTypeOf(llvm::LLVMGetParam(f, as[u32](i)))); var k = 0; } {
         unless(calls::elsewhere?(s, f, i + 1)) {

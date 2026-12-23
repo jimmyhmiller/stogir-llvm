@@ -89,7 +89,12 @@ fn flags-of(s: ref[held::State], t: u32, k: i64, signed: bool) -> i64 = let at =
 };
 # How many more words go with word `k`: those of an array, from its first on.
 fn going-with(s: ref[held::State], t: u32, k: i64) -> i64 = if(held::kind(s, t) == held::K-ARRAY and k == 0, held::words(s, t) - 1, 0);
+# Whether a vector that would be in one register of more than 128 bits is only part of a
+# value: a call with one that is by itself is LLVM's to make (foreign.pass).
+fn wide-within?(s: ref[held::State], t: u32) -> bool =
+  target::x64?() and s.wide and not(held::vector(s, t)) and (any k in range(0, held::words(s, t)) : held::vector(s, scalar-at(s, t, k)) and held::held-bits(s, scalar-at(s, t, k)) > 128);
 fn passable?(s: ref[held::State], t: u32) -> bool =
+  not(wide-within?(s, t)) and
   (all k in range(0, held::words(s, t)) : not(held::mask(s, scalar-at(s, t, k)) or held::apart?(s, scalar-at(s, t, k)))) and held::kind(s, t) != held::K-OTHER;
 
 fn pass!(s: ref[held::State], c: mut[Call], x: held::Held, signed: bool, more: i64) -> void {
@@ -139,29 +144,65 @@ fn word-of(s: ref[held::State], at: u32, from: i64, n: i64) -> u32 {
     };
   };
 }
-# LLVM gives back so many values in registers (the back end's `.abi` files), and more in
-# memory it makes room for, which is not done here. What a landing pad is told takes the
-# registers of all but two. On x86-64 a third floating number is on the x87 stack, or a
-# fourth by the `fast` convention, while vectors have four registers.
-fn held-back!(s: ref[held::State], t: u32, pads: bool, fast: bool) -> void {
-  bind { var integers = 0; var reals = 0; var vectors = 0; } {
+# Where LLVM has each word of a result, which is the same for C's convention and for
+# all that are as C's here. On x86-64 three integers are in registers, and what is real
+# is in the vectors' registers in order: any vector in the first four, a half in the
+# first three, and else the first two, or three by `fastcc` and `tailcc`. A float or
+# a double past those is on the x87 stack, which has two. On arm64 there are
+# eight registers of each kind. What does not fit all in is all in memory, for which
+# the caller gives the address before the arguments.
+const IN-REGISTER = 0;
+const ON-STACK = 1;                 # the x87's first, and the second is one more
+const MOST-ON-STACK = 2;
+fn placed!(s: ref[held::State], t: u32, three: bool, places: mut[list[i64]]) -> bool {
+  when(wide-within?(s, t)) { held::fault!(s, "result with a vector of more than 128 bits in it", llvm::nothing()); };
+  bind { var integers = 0; var reals = 0; var stacked = 0; var fits = true; } {
     for k in range(0, held::words(s, t)) {
-      bind { kind = crosses-as(s, t, k); } {
+      bind { at = scalar-at(s, t, k); is = crosses-as(s, t, k); var place = IN-REGISTER; } {
         choose {
-          kind == cop::T-F32 or kind == cop::T-F64 => set reals = reals + 1;
-          kind == cop::T-V128 => set vectors = vectors + 1;
-          else => set integers = integers + if(kind == cop::T-I128, 2, 1);
+          is == cop::T-I64 or is == cop::T-I128 => do {
+            set integers = integers + if(is == cop::T-I128, 2, 1);
+            when(integers > if(target::x64?(), 3, 8)) { set fits = false; };
+          };
+          reals < most-reals(s, at, three) => set reals = reals + 1;
+          target::x64?() and held::kind(s, at) == held::K-REAL and held::width(s, at) != 16 and held::width(s, at) != 128 and stacked < MOST-ON-STACK => do {
+            set place = ON-STACK + stacked;
+            set stacked = stacked + 1;
+          };
+          else => set fits = false;
         };
+        push!(borrow(places), place);
       };
     };
-    when(integers > if(pads, 2, if(target::x64?(), 3, 8)) or reals + vectors > if(target::x64?(), 4, 8)
-         or (target::x64?() and reals > if(fast, 3, 2))) {
-      held::fault!(s, "result of more values than there are registers for", llvm::nothing());
+    fits;
+  };
+}
+fn most-reals(s: ref[held::State], at: u32, three: bool) -> i64 = choose {
+  not(target::x64?()) => 8;
+  held::vector(s, at) => 4;
+  held::width(s, at) == 16 or (three and held::width(s, at) != 128) => 3;
+  else => 2;
+};
+fn in-memory?(s: ref[held::State], t: u32, three: bool) -> bool {
+  bind { var places = list[i64]; } { bind { fits = placed!(s, t, three, borrow(places)); } { free!(borrow(places)); not(fits); }; };
+}
+# What a landing pad is told takes the registers of all but two integers, and
+# what is on the x87 stack is there only if the call came back.
+fn too-many-for-pad?(s: ref[held::State], t: u32, three: bool) -> bool {
+  bind { var places = list[i64]; var integers = 0; } {
+    placed!(s, t, three, borrow(places));
+    for k in range(0, len(places)) {
+      bind { is = crosses-as(s, t, k); } { set integers = integers + choose { places[k] != IN-REGISTER => 3; is == cop::T-I64 => 1; is == cop::T-I128 => 2; else => 0; }; };
     };
+    free!(borrow(places));
+    integers > 2;
   };
 }
 fn expect!(s: ref[held::State], c: mut[Call], t: u32) -> void {
-  held-back!(s, t, false, false);
+  bind { var places = list[i64]; } {
+    unless(placed!(s, t, false, borrow(places)) and (all p in places : p == IN-REGISTER)) { held::fault!(s, "result of a routine in no register", llvm::nothing()); };
+    free!(borrow(places));
+  };
   for k in range(0, held::words(s, t)) { push!(borrow(c.results), as[u8](crosses-as(s, t, k))); };
 }
 # A whole word, as it is.
@@ -178,6 +219,26 @@ fn taken(s: ref[held::State], t: u32, call: u32, first: i64) -> held::Held {
     bind { x = if(held::words(s, t) == 0, held::none(), held::gather(s, t, span-of(all))); } { free!(borrow(all)); x; };
   };
 }
+
+# ---------------------------------------------------------------- who calls a function
+
+fn local?(f: ref[llvm::LLVMOpaqueValue]) -> bool = let l = llvm::LLVMGetLinkage(f) in l == llvm::LLVMInternalLinkage or l == llvm::LLVMPrivateLinkage;
+# Whether every use of a function is a call of it as what it is.
+fn only-called?(f: ref[llvm::LLVMOpaqueValue]) -> bool {
+  bind { var u = llvm::LLVMGetFirstUse(f); var r = true; } {
+    while(r and not(llvm::no-use?(u))) {
+      bind { i = llvm::LLVMGetUser(u); } {
+        unless(call-of?(i, f)) { set r = false; };
+      };
+      set u = llvm::LLVMGetNextUse(u);
+    };
+    r;
+  };
+}
+fn call-of?(i: ref[llvm::LLVMOpaqueValue], f: ref[llvm::LLVMOpaqueValue]) -> bool =
+  llvm::LLVMGetValueKind(i) == llvm::LLVMInstructionValueKind
+    and (llvm::LLVMGetInstructionOpcode(i) == llvm::LLVMCall or llvm::LLVMGetInstructionOpcode(i) == llvm::LLVMInvoke)
+    and llvm::LLVMGetCalledValue(i) == f and not(any k in range(0, as[i64](llvm::LLVMGetNumArgOperands(i))) : llvm::LLVMGetOperand(i, as[u32](k)) == f);
 
 # ---------------------------------------------------------------- the runtime's routines
 

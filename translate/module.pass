@@ -6,6 +6,7 @@ library
 use "native.asm" as asm;
 use "stogir-llvm.beside" as beside;
 use "stogir-llvm.bridge" as to;
+use "stogir-llvm.calls" as calls;
 use "stogir-llvm.constants" as constants;
 use "stogir-llvm.debug" as debug;
 use "stogir-llvm.metadata" as md;
@@ -119,7 +120,7 @@ fn weak?(g: ref[llvm::LLVMOpaqueValue]) -> bool = let l = llvm::LLVMGetLinkage(g
   l == llvm::LLVMWeakAnyLinkage or l == llvm::LLVMWeakODRLinkage or l == llvm::LLVMLinkOnceAnyLinkage or l == llvm::LLVMLinkOnceODRLinkage
     or l == llvm::LLVMExternalWeakLinkage or l == llvm::LLVMCommonLinkage;
 fn linkage?(g: ref[llvm::LLVMOpaqueValue]) -> bool =
-  walk::local?(g) or weak?(g) or llvm::LLVMGetLinkage(g) == llvm::LLVMExternalLinkage or llvm::LLVMGetLinkage(g) == llvm::LLVMAvailableExternallyLinkage;
+  calls::local?(g) or weak?(g) or llvm::LLVMGetLinkage(g) == llvm::LLVMExternalLinkage or llvm::LLVMGetLinkage(g) == llvm::LLVMAvailableExternallyLinkage;
 # The names of a section's ends are the linker's own, and are written as they are.
 fn section-end?(name: String) -> bool = llvm::starts?(name, "\x1;section$start$") or llvm::starts?(name, "\x1;section$end$");
 # After \1 a name is as it will be in the file, where all of C's have a line before
@@ -155,12 +156,12 @@ fn visibility(s: ref[held::State], g: ref[llvm::LLVMOpaqueValue]) -> i64 =
     else => 0;
   }
     | if(variable?(g) and true?(llvm::LLVMIsThreadLocal(g)), 4, 0) | if(section-end?(llvm::name-text(g)), 8, 0) | if(keeping(s, g) == RETAINED, 16, 0)
-    | if(s.shared and not(walk::local?(g)) and llvm::LLVMGetVisibility(g) == llvm::LLVMDefaultVisibility, objects::REPLACED, 0);
+    | if(s.shared and not(calls::local?(g)) and llvm::LLVMGetVisibility(g) == llvm::LLVMDefaultVisibility, objects::REPLACED, 0);
 
 fn declare!(s: ref[held::State], g: ref[llvm::LLVMOpaqueValue]) -> void {
   unless(keeping(s, g) == A-LIST) {
     unless(linkage?(g) and (to::elf?(s.h) or llvm::LLVMGetVisibility(g) != llvm::LLVMProtectedVisibility)) { held::fault!(s, "linkage or visibility", g); };
-    bind { binds = choose { walk::local?(g) => BINDS-LOCALLY; weak?(g) => BINDS-WEAKLY; else => BINDS-GLOBALLY; }; } {
+    bind { binds = choose { calls::local?(g) => BINDS-LOCALLY; weak?(g) => BINDS-WEAKLY; else => BINDS-GLOBALLY; }; } {
       held::symbols-set!(s, llvm::address-of(g), to::sym(s.h, name-of(s, g), binds, as[u8](visibility(s, g))));
     };
   };
@@ -196,7 +197,7 @@ fn joins?(s: ref[held::State], g: ref[llvm::LLVMOpaqueValue]) -> bool =
   true?(llvm::LLVMIsGlobalConstant(g)) and not(llvm::nothing?(llvm::LLVMGetInitializer(g))) and not(true?(llvm::LLVMIsExternallyInitialized(g)))
     and not(true?(llvm::LLVMIsThreadLocal(g))) and len(llvm::section-text(g)) == 0 and not(weak?(g)) and not(llvm::grouped?(g))
     and llvm::LLVMGetLinkage(g) != llvm::LLVMAvailableExternallyLinkage and keeping(s, g) == held::NO-WORD;
-fn nameless?(g: ref[llvm::LLVMOpaqueValue]) -> bool = walk::local?(g) and llvm::LLVMGetUnnamedAddress(g) == llvm::LLVMGlobalUnnamedAddr;
+fn nameless?(g: ref[llvm::LLVMOpaqueValue]) -> bool = calls::local?(g) and llvm::LLVMGetUnnamedAddress(g) == llvm::LLVMGlobalUnnamedAddr;
 fn alignment(s: ref[held::State], g: ref[llvm::LLVMOpaqueValue]) -> i64 =
   max(as[i64](llvm::LLVMGetAlignment(g)), held::type-of-number(s, held::llvm-type(s, llvm::LLVMGlobalGetValueType(g))).align);
 
@@ -232,7 +233,7 @@ fn declare-variables!(s: ref[held::State], nameless: bool) -> void {
 fn of-callee?(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue], at: i64) -> bool =
   walk::attribute?(f, s.numbers.attributes.sret, at) or walk::attribute?(f, s.numbers.attributes.dead-on-return, at);
 fn promise!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue]) -> void {
-  bind { var sole = typed[u64](0); var unwritten = typed[u64](0); var lets-go = typed[u64](0); var forgets = typed[u64](0); var at = 0; } {
+  bind { var sole = typed[u64](0); var unwritten = typed[u64](0); var lets-go = typed[u64](0); var forgets = typed[u64](0); var at = if(walk::hides-result?(s, f), 1, 0); } {
     for i in range(0, as[i64](llvm::LLVMCountParams(f))) {
       bind { t = held::llvm-type(s, llvm::LLVMTypeOf(llvm::LLVMGetParam(f, as[u32](i)))); } {
         when(held::kind(s, t) == held::K-POINTER and at < 64) {
@@ -331,7 +332,7 @@ fn known-contents!(s: ref[held::State], g: ref[llvm::LLVMOpaqueValue], symbol: u
   bind { var at = list[i64]; var targets = list[i64]; var plus = list[i64]; } {
     for a in addresses { push!(borrow(at), a.at); push!(borrow(targets), as[i64](a.symbol)); push!(borrow(plus), a.plus); };
     to::constant(s.h, symbol, element(borrow(bytes), 0), size, words-at(borrow(at)), words-at(borrow(targets)), words-at(borrow(plus)), len(at),
-                 walk::flag(walk::local?(g) and llvm::LLVMGetUnnamedAddress(g) == llvm::LLVMNoUnnamedAddr));
+                 walk::flag(calls::local?(g) and llvm::LLVMGetUnnamedAddress(g) == llvm::LLVMNoUnnamedAddr));
     free!(borrow(at)); free!(borrow(targets)); free!(borrow(plus));
   };
 }
