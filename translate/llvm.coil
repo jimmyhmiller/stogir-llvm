@@ -76,6 +76,7 @@
   LLVMDIEnumeratorMetadataKind LLVMDISubrangeMetadataKind LLVMDITemplateValueParameterMetadataKind])
 (cimport "llvm-c/Comdat.h" :use [LLVMComdat LLVMGetComdat LLVMSetComdat LLVMGetComdatSelectionKind LLVMAnyComdatSelectionKind LLVMNoDeduplicateComdatSelectionKind])
 (cimport "llvm-c/IRReader.h" :use [LLVMParseIRInContext])
+(cimport "llvm-c/TargetMachine.h" :use [LLVMGetHostCPUName LLVMGetHostCPUFeatures])
 (cimport "llvm-c/Analysis.h" :use [LLVMVerifyModule LLVMReturnStatusAction])
 (cimport "llvm-c/BitReader.h" :use [LLVMParseBitcodeInContext2])
 (cimport "llvm-c/Error.h" :use [LLVMOpaqueError LLVMGetErrorMessage LLVMDisposeErrorMessage])
@@ -145,6 +146,9 @@
 (defn kept-name [(name String)] (-> (ptr i8)) (str/to-cstr (malloc-allocator) name))
 (defn no-name [] (-> (ptr i8)) c"")
 (defn as-text [(name (ptr i8))] (-> String) (str/from-cstr name))
+;;; The machine this runs on, for a CPU named "native": its LLVM name, and its features.
+(defn host-cpu [] (-> String) (str/from-cstr (LLVMGetHostCPUName)))
+(defn host-features [] (-> String) (str/from-cstr (LLVMGetHostCPUFeatures)))
 ;;; C's copy of text, which nothing reads any more.
 (defn forget [(text (ptr i8))] (-> void)
   (String::free! (malloc-allocator) (str/from-cstr text)))

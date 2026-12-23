@@ -179,6 +179,40 @@ def spread():
         assert re.search(r"psrld\s+\$0x10", code) and "0xffffffffffffffe0" not in code, code
 
 
+WIDE_CALLEE = """
+define <8 x i32> @twist(<8 x i32> %v) {
+  %r = shufflevector <8 x i32> %v, <8 x i32> poison, <8 x i32> <i32 7, i32 6, i32 5, i32 4, i32 3, i32 2, i32 1, i32 0>
+  %s = add <8 x i32> %r, <i32 100, i32 200, i32 300, i32 400, i32 500, i32 600, i32 700, i32 800>
+  ret <8 x i32> %s
+}
+"""
+WIDE_CALLER = """
+declare <8 x i32> @twist(<8 x i32>)
+define i32 @lane(i32 %x, i32 %k) #0 {
+  %a = insertelement <8 x i32> poison, i32 %x, i64 0
+  %b = shufflevector <8 x i32> %a, <8 x i32> poison, <8 x i32> zeroinitializer
+  %c = add <8 x i32> %b, <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7>
+  %d = call <8 x i32> @twist(<8 x i32> %c)
+  %e = extractelement <8 x i32> %d, i32 %k
+  ret i32 %e
+}
+attributes #0 = { ATTRIBUTES }
+"""
+
+
+def wide_calls(attributes, flags):
+    """A vector of 256 bits to and from a function of clang's, where AVX is had only by what a CPU's name or another feature brings."""
+    name = folder / f"wide{abs(hash(attributes + ''.join(flags)))}"
+    Path(f"{name}-callee.ll").write_text(WIDE_CALLEE)
+    Path(f"{name}.ll").write_text(WIDE_CALLER.replace("ATTRIBUTES", attributes))
+    run(clang, "-O2", "-march=x86-64-v3", "-c", "-w", f"{name}-callee.ll", "-o", f"{name}-callee.o")
+    run(tool, "-O2", *flags, f"{name}.ll", "-o", f"{name}.o")
+    (folder / "wide-main.c").write_text('#include <stdio.h>\nint lane(int, int);\nint main(void) {\n'
+                                         '  for (int k = 0; k < 8; k++) printf("%d ", lane(10, k));\n  printf("\\n");\n}\n')
+    run(clang, folder / "wide-main.c", f"{name}.o", f"{name}-callee.o", "-o", f"{name}.got")
+    assert run(f"{name}.got") == "117 216 315 414 513 612 711 810 \n", run(f"{name}.got")
+
+
 def refused(ir, why):
     r = subprocess.run([tool, "-", "-o", folder / "refused.o"], input=ir, capture_output=True, text=True)
     assert r.returncode == 1 and why in r.stderr, r.stderr
@@ -199,6 +233,10 @@ jobs = {"library": (library,),
         "refuses a stack protector": (refused, "define void @f() ssp {\n ret void\n}\n", "attribute of a function"),
         "refuses x87's numbers": (refused, "define void @f(ptr %p) {\n %x = load x86_fp80, ptr %p\n %y = fadd x86_fp80 %x, %x\n store x86_fp80 %y, ptr %p\n ret void\n}\n", "x86_fp80"),
         "refuses records of x87's numbers": (refused, "define void @f(ptr %p, ptr %q) {\n %x = load { i64, x86_fp80 }, ptr %p\n store { i64, x86_fp80 } %x, ptr %q\n ret void\n}\n", "x86_fp80")}
+if not arm:
+    jobs["a wide vector across a call, AVX from --cpu"] = (wide_calls, "nounwind", ["--cpu", "x86-64-v3"])
+    jobs["a wide vector across a call, AVX from target-cpu"] = (wide_calls, '"target-cpu"="x86-64-v3"', [])
+    jobs["a wide vector across a call, AVX from +avx2"] = (wide_calls, '"target-features"="+avx2"', [])
 for source in sorted(programs.glob("*.c*")):
     for level, raw in [("0", True), ("2", True), ("2", False), ("3", True), ("s", True)]:
         jobs[f"{source.name} -O{level}{'' if raw else ' after LLVM'}"] = (c_like, source, level, raw)

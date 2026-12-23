@@ -207,6 +207,7 @@ record State {
   features: String = "";
   named-features: list[Feature];
   said-features: String = "";
+  said-cpu: String = "";
   feature-bits: i64;
   embedded: object::Object = object::object();
   asides: list[Aside];

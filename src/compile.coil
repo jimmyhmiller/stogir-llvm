@@ -151,8 +151,10 @@
               (defer (held/release! (mut s)))
               (defer (foreign/end! (mut s)))
               (defer (debug/free-debug! (mut d)))
-              (set! (.cpu s) (cond (> (len (.cpu o)) 0) (.cpu o) (apple? triple) "apple-m1" (target/x64?) "x86-64" :else "generic"))
-              (set! (.features s) (cond (> (len (.features o)) 0) (.features o)
+              (set! (.cpu s) (cond (= (.cpu o) "native") (llvm/host-cpu) (> (len (.cpu o)) 0) (.cpu o) (apple? triple) "apple-m1" (target/x64?) "x86-64" :else "generic"))
+              ;; A CPU's features come from its name (translate/features.pass); "native"'s from the machine.
+              (set! (.features s) (cond (= (.cpu o) "native") (str/format (malloc-allocator) "{},{}" (llvm/host-features) (.features o))
+                                        (> (len (.features o)) 0) (.features o)
                                         (apple? triple) "+aes,+crc,+dotprod,+fp-armv8,+fullfp16,+lse,+neon,+rcpc,+rdm,+sha2"
                                         :else ""))
               (to/ask-machine unit (primitive/cast (ptr u8) 0) (fnptr-of unsaid))

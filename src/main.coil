@@ -14,7 +14,8 @@
 
   -O0 -O1 -O2 -O3 -Os -Oz    optimization level (default -O2)
   --threads N                threads for code generation (default 1)
-  --cpu NAME                 as LLVM names it (default: the target's baseline)
+  --cpu NAME                 as LLVM names it, with its features; native for this machine
+                             (default: the target's baseline)
   --features LIST            as LLVM writes them, +lse,+crc
   --ignore-stack-protector   compile functions that ask for one without it
   --time                     say how long reading and compiling took")
