@@ -94,6 +94,8 @@ fn embed-part!(s: ref[held::State], o: ref[object::Object], code: i64, at: i64, 
       bind { y = element(address(o, symbols), k); } {
         bind { symbol = choose {
           k < len(names) and names[min(k, len(names) - 1)] != held::NO-WORD => names[k];
+          # One symbol says where a part begins: the linker stops at two in what it unwinds by.
+          where-begun?(s, y) and y.at == 0 and not(code >= 0 and y.part == 0) => starts[y.part];
           where-begun?(s, y) => to::sym(s.h, to::no-name(), typed[u8](0), typed[u8](3));
           # Its name is this file's, where there may be several of it.
           code >= 0 and y.part >= 0 and not(y.outside) => to::sym(s.h, llvm::kept-name(y.name), typed[u8](0), typed[u8](8));

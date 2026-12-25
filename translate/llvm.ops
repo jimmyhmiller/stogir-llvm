@@ -134,6 +134,20 @@ op fptoui-sat "llvm.fptoui.sat" (x) lanewise
 op sin "llvm.sin" (x) : x lanewise
 op cos "llvm.cos" (x) : x lanewise
 op tan "llvm.tan" (x) : x lanewise
+op asin "llvm.asin" (x) : x lanewise
+op acos "llvm.acos" (x) : x lanewise
+op atan "llvm.atan" (x) : x lanewise
+op sinh "llvm.sinh" (x) : x lanewise
+op cosh "llvm.cosh" (x) : x lanewise
+op tanh "llvm.tanh" (x) : x lanewise
+op atan2 "llvm.atan2" (y, x) : y lanewise
+op sincos "llvm.sincos" (x)
+op modf "llvm.modf" (x)
+op frexp "llvm.frexp" (x)
+op lround "llvm.lround" (x) lanewise
+op llround "llvm.llround" (x) lanewise
+op lrint "llvm.lrint" (x) lanewise
+op llrint "llvm.llrint" (x) lanewise
 op exp "llvm.exp" (x) : x lanewise
 op exp2 "llvm.exp2" (x) : x lanewise
 op log "llvm.log" (x) : x lanewise
@@ -186,6 +200,10 @@ op partial-add "llvm.vector.partial.reduce.add" (x, y) : x
 op assume "llvm.assume" (c) : nothing
 op lifetime-start "llvm.lifetime.start" (p) : nothing
 op lifetime-end "llvm.lifetime.end" (p) : nothing
+op invariant-start "llvm.invariant.start" (size, p)
+op invariant-end "llvm.invariant.end" (since, size, p) : nothing
+op launder "llvm.launder.invariant.group" (p) : p
+op strip "llvm.strip.invariant.group" (p) : p
 op noalias-scope "llvm.experimental.noalias.scope.decl" (scope) : nothing
 op expect "llvm.expect" (x, likely) : x
 op expect-probability "llvm.expect.with.probability" (x, likely, p) : x

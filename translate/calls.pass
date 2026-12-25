@@ -283,6 +283,7 @@ fn signed-int?(s: ref[held::State], x: held::Held) -> bool = held::small(s, x.ty
 fn routine1(s: ref[held::State], name: String, t: u32, x: held::Held) -> held::Held { call-to(s, routine(s, name), held::NO-WORD, t, 1, x, held::none(), held::none()); }
 fn routine2(s: ref[held::State], name: String, t: u32, x: held::Held, y: held::Held) -> held::Held { call-to(s, routine(s, name), held::NO-WORD, t, 2, x, y, held::none()); }
 fn routine3(s: ref[held::State], name: String, t: u32, x: held::Held, y: held::Held, z: held::Held) -> held::Held { call-to(s, routine(s, name), held::NO-WORD, t, 3, x, y, z); }
+fn spare(s: ref[held::State], bytes: i64) -> u32 = to::slot(s.h, bytes, 8);
 fn through1(s: ref[held::State], callee: u32, t: u32, x: held::Held) -> held::Held { call-to(s, held::NO-WORD, callee, t, 1, x, held::none(), held::none()); }
 
 # memcpy, memmove or memset as a call like any other, which may be a branch.
