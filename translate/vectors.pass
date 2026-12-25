@@ -55,6 +55,15 @@ fn with-words(s: ref[held::State], x: held::Held, first: i64, y: held::Held) -> 
   };
 }
 
+# Whether the node puts one value in the last lane of what has it in every other, each put there by an
+# instruction of its own, the first lane first.
+fn put-in-each(s: ref[held::State], n: ref[held::Node]) -> bool =
+  not(held::made?(n)) and put-below?(llvm::LLVMGetOperand(n.inst, typed[u32](0)), llvm::LLVMGetOperand(n.inst, typed[u32](1)), held::lanes(s, n.type) - 2);
+fn put-below?(v: ref[llvm::LLVMOpaqueValue], x: ref[llvm::LLVMOpaqueValue], k: i64) -> bool =
+  k < 0 or (llvm::LLVMGetValueKind(v) == llvm::LLVMInstructionValueKind and llvm::LLVMGetInstructionOpcode(v) == llvm::LLVMInsertElement
+            and llvm::LLVMGetOperand(v, typed[u32](1)) == x and held::lane-numbered?(llvm::LLVMGetOperand(v, typed[u32](2)), k)
+            and put-below?(llvm::LLVMGetOperand(v, typed[u32](0)), x, k - 1));
+
 # By an index not known now, in memory. One past the end gives anything, but reads
 # and writes nothing else.
 fn lane-bytes(s: ref[held::State], t: u32) -> i64 = held::type-of-number(s, held::lane-type(s, t)).stored;

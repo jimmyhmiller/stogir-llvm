@@ -3,6 +3,7 @@
 
 given shuffled(n: node): value in stogir-llvm.vectors
 given of-first-lane(n: node): test in stogir-llvm.vectors
+given put-in-each(n: node): test in stogir-llvm.vectors
 given optimized(): test in stogir-llvm.held
 given single?(t: type): test
 given reinterpreted(x: value, t: type): value in stogir-llvm.vectors

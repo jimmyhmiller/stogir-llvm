@@ -110,10 +110,11 @@ rule set-lane(x, y) when packed and width == 64           => VPACK64(BITCAST:F64
 rule extractelement(x, const k) when k < lanes(x)         => lane-taken(x, k)
 rule extractelement(x, k) when mask(x)                    => trunc:out(extractelement:int(8)(sext:ints(x, 8)(x), k))
 rule extractelement(x, k)                                 => picked(x, k)
+rule insertelement(_, y, const k) when packed and k == lanes - 1 and k > 0 and put-in-each(node) => splat:out(y)
 rule insertelement(x, y, const k) when k < lanes(x)       => lane-put(x, y, k)
 rule insertelement(x, y, k) when mask(x)                  => trunc:out(insertelement(sext:ints(x, 8)(x), sext:int(8)(y), k))
 rule insertelement(x, y, k)                               => replaced(x, y, k)
-rule shufflevector(insertelement(_, x, const k), _) when packed and single?(out) and k == 0 and of-first-lane(node) => splat:out(x)
+rule shufflevector(insertelement(_, x, const k), _) when packed and k == 0 and of-first-lane(node) => splat:out(x)
 rule shufflevector(x, _) when mask(x)                     => trunc:out(shuffled(node))
 rule shufflevector(_, _)                                  => shuffled(node)
 

@@ -593,8 +593,9 @@ fn first-everywhere?(v: ref[llvm::LLVMOpaqueValue]) -> bool =
 fn first-put?(s: ref[State], v: ref[llvm::LLVMOpaqueValue]) -> bool =
   llvm::LLVMGetValueKind(v) == llvm::LLVMInstructionValueKind and llvm::LLVMGetInstructionOpcode(v) == llvm::LLVMInsertElement
     and first-lane?(llvm::LLVMGetOperand(v, typed[u32](2))) and constant-value?(s, llvm::LLVMGetOperand(v, typed[u32](1)));
-fn first-lane?(k: ref[llvm::LLVMOpaqueValue]) -> bool =
-  llvm::LLVMGetValueKind(k) == llvm::LLVMConstantIntValueKind and llvm::LLVMConstIntGetZExtValue(k) == typed[u64](0);
+fn first-lane?(k: ref[llvm::LLVMOpaqueValue]) -> bool = lane-numbered?(k, 0);
+fn lane-numbered?(k: ref[llvm::LLVMOpaqueValue], n: i64) -> bool =
+  llvm::LLVMGetValueKind(k) == llvm::LLVMConstantIntValueKind and llvm::LLVMConstIntGetZExtValue(k) == as[u64](n);
 fn constant-value?(s: ref[State], x: ref[llvm::LLVMOpaqueValue]) -> bool = llvm::LLVMIsConstant(x) != typed[i32](0) and known?(s, value(s, x));
 # The number in each lane of what `spread?` accepts.
 fn spread(s: ref[State], v: ref[llvm::LLVMOpaqueValue]) -> i64 =
