@@ -91,6 +91,8 @@
   (let [k (asm/sym-add-undef! (a h) (str/from-cstr name) binding)]
     (when (!= (& vis (cast u8 objects/REPLACED)) (: 0 u8)) (set! (.replaceable (asm/sym-at (a h) k)) true))
     k))
+;;; Another file's definition of the symbol, which the linker may take instead, does the same.
+(defn alike [(h u64) (s u32)] (-> void) (set! (.alike (asm/sym-at (a h) s)) true))
 ;;; Whether rustc was told that the machine can do `name`.
 (defn machine-has? [(h u64) (name String)] (-> bool)
   (let [text (llvm/kept-name name)
@@ -362,11 +364,13 @@
     (set! (.optimize-debug (a h)) true)))
 ;;; C++ exceptions: enable line-table location tracking so invoke action lists survive
 ;;; layout reordering and inlining, without turning on full DWARF variable tracking.
+;;; No debugger is there to see the code, so all of the optimizer runs.
 (defn enable-cpp-eh [(h u64)] (-> void)
   (set! (.cpp (field (u h) eh)) true)
   (set! (.debug (u h)) true)
   (when (>= (.level (u h)) 2)
-    (set! (.debug-lines (.module (u h))) true)))
+    (set! (.debug-lines (.module (u h))) true)
+    (set! (.optimize-debug (a h)) true)))
 (defn eh-type [(h u64) (symbol u32)] (-> i64)
   (unwind/type-number! (field (u h) eh) symbol))
 (defn eh-filter [(h u64) (tids (ptr i64)) (count i64)] (-> i64)

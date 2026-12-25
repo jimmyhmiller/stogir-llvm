@@ -81,6 +81,8 @@ fn throws-nothing?(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue], depth: i6
     r;
   };
 }
+# One that every file which calls it has: a file that comes to call it no more leaves it out.
+fn once?(f: ref[llvm::LLVMOpaqueValue]) -> bool = let l = llvm::LLVMGetLinkage(f) in l == llvm::LLVMLinkOnceAnyLinkage or l == llvm::LLVMLinkOnceODRLinkage;
 fn local?(f: ref[llvm::LLVMOpaqueValue]) -> bool = let l = llvm::LLVMGetLinkage(f) in l == llvm::LLVMInternalLinkage or l == llvm::LLVMPrivateLinkage;
 
 # An invoke that does not throw is a call, and its landing pad is not reached by it.
@@ -781,6 +783,6 @@ fn finish!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue], symbol: u32, hand
       flag(not(cpp-pad) and attribute?(f, s.numbers.attributes.alwaysinline, OF-FUNCTION)),
       flag(attribute?(f, s.numbers.attributes.inlinehint, OF-FUNCTION)),
       flag(attribute?(f, s.numbers.attributes.optsize, OF-FUNCTION) or attribute?(f, s.numbers.attributes.minsize, OF-FUNCTION)),
-      flag(local?(f) and not(kept) and only-called?(f)), text, as[i64](llvm::LLVMGetAlignment(f)));
+      flag((local?(f) or once?(f)) and not(kept) and only-called?(f)), text, as[i64](llvm::LLVMGetAlignment(f)));
   };
 }

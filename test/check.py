@@ -33,7 +33,7 @@ def run(*command, **more):
 
 def c_like(source, level, raw):
     driver = clang + ("++" if source.suffix == ".cpp" else "")
-    flags = ["-fno-exceptions"] if source.suffix == ".cpp" else []
+    flags = ["-fno-exceptions"] if source.suffix == ".cpp" and "catch (" not in source.read_text() else []
     name = folder / f"{source.stem}{source.suffix[1:]}{level}{raw}"
     run(driver, *flags, "-O2", source, "-lm", "-o", f"{name}.want")
     run(driver, *flags, f"-O{level}", *(["-Xclang", "-disable-llvm-passes"] if raw and level != "0" else []),
