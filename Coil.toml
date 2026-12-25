@@ -7,7 +7,7 @@ exclude = ["./out", "./backend"]
 
 [dependencies]
 # A submodule: the rule files read the names of its operations through this path.
-native-backend = { path = "backend" }
+native-backend = { path = "../coil-stogir-declarative" }
 
 [native-dependencies]
 llvm = { flags-command = "llvm-config --ldflags --libs --system-libs" }
@@ -26,6 +26,7 @@ llvm = { flags-command = "llvm-config --ldflags --libs --system-libs" }
 "stogir-llvm.memory" = "translate/memory.pass"
 "stogir-llvm.calls" = "translate/calls.pass"
 "stogir-llvm.wide" = "translate/wide.pass"
+"stogir-llvm.x87" = "translate/x87.pass"
 "stogir-llvm.walk" = "translate/walk.pass"
 "stogir-llvm.module" = "translate/module.pass"
 "stogir-llvm.same" = "translate/same.pass"

@@ -8,11 +8,21 @@ library
 
 use "native.asm" as asm;
 use "native.buf" as buf only [Buf];
-use "native-backend.machine" as machine;
+use "native-backend.target" as target;
+use "stogir-llvm.backend-machine" as machine;
 use "stogir-llvm.objects" as objects;
+
+const NO-SYM = typed[u32](0xFFFFFFFF);
+const TAG-EH = typed[u64](0x4000000000000000);
+const OF-PAIR = typed[u64](0x8000000000000000);
+
+record ActionList { first: i64; count: i64; }
+record TypeWord { symbol: u32; word: u32; }
+record EhMark { loc: u64; action-list: i64; }
 
 record Tables {
   elf: bool;
+  cpp: bool;                 # C++ exceptions (__gxx_personality_v0) with type tables and filters
   compact: i64;              # the sections
   frames: i64;
   landings: i64;
@@ -20,8 +30,17 @@ record Tables {
   plain: i64 = 0 - 1;        # what is said once for all functions with no handler, and
   handling: i64 = 0 - 1;     # for those with one, if it has been said
   by-name: u32;              # in ELF, a word with the personality's address
+  # Module-wide C++ EH tables: 1-based type numbers, ELF indirect words, filter byte lists,
+  # 1-based action lists (0 is cleanup-only), and invoke location marks.
+  types: list[u32];
+  type-words: list[TypeWord];
+  filters: list[u8];
+  lists: list[ActionList];
+  entries: list[i64];
+  marks: list[EhMark];
 }
 construct Tables as tables();
+release Tables as free-tables!(t);
 
 fn added(a: ref[asm::Asm], segment: String, name: String, align: i64, flags: i64) -> i64 {
   push!(address(a, sects), asm::mk-section(segment, name, align, as[u32](flags)));
@@ -44,6 +63,88 @@ fn byte!(b: ref[Buf], n: i64) -> void { buf::emit8!(b, as[u8](n)); }
 fn word!(b: ref[Buf], n: i64) -> void { buf::emit32!(b, as[u32](n & 0xFFFFFFFF)); }
 fn number!(b: ref[Buf], n: i64) -> void { buf::uleb!(b, as[u64](n)); }
 fn length-said!(b: ref[Buf], start: i64, align: i64) -> void { buf::align-to!(b, align); buf::patch32!(b, start, as[u32](b.len - start - 4)); }
+# Fixed 4-byte padded ULEB128 for the TType base offset in a function's LSDA.
+fn patch-uleb4!(b: ref[Buf], at: i64, n: i64) -> void {
+  bind {
+    b0 = (n & 0x7F) | 0x80;
+    b1 = ((n >> 7) & 0x7F) | 0x80;
+    b2 = ((n >> 14) & 0x7F) | 0x80;
+    b3 = (n >> 21) & 0x7F;
+  } {
+    buf::patch32!(b, at, as[u32](b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)));
+  };
+}
+
+# ---------------------------------------------------------------- module-wide C++ EH tables
+
+# 1-based type number for `symbol` (or NO-SYM for null / catch-all).
+fn type-number!(t: ref[Tables], symbol: u32) -> i64 {
+  bind { var found = 0; } {
+    for k in range(0, len(t.types)) { when(found == 0 and t.types[k] == symbol) { set found = k + 1; }; };
+    if(found != 0, found, do { push!(borrow(t.types), symbol); len(t.types); });
+  };
+}
+
+# Append a filter list of 1-based type numbers (terminated by 0) to `t.filters`,
+# returning its negative SLEB128 filter index `-(offset + 1)`.
+fn add-filter!(t: ref[Tables], tids: ref[i64], count: i64) -> i64 {
+  bind { start = len(t.filters); } {
+    for k in range(0, count) {
+      bind { var v = read(offset(tids, k)); } {
+        while(v >= 128) {
+          push!(borrow(t.filters), as[u8]((v & 0x7F) | 0x80));
+          set v = v >> 7;
+        };
+        push!(borrow(t.filters), as[u8](v));
+      };
+    };
+    push!(borrow(t.filters), typed[u8](0));
+    0 - (start + 1);
+  };
+}
+
+# 1-based action list ID (0 for cleanup-only) for `items[0..count]`.
+fn same-list?(t: ref[Tables], k: i64, items: ref[i64], count: i64) -> bool {
+  bind { al = t.lists[k]; } {
+    al.count == count and (all j in range(0, count) : t.entries[al.first + j] == read(offset(items, j)));
+  };
+}
+fn add-list!(t: ref[Tables], items: ref[i64], count: i64) -> i64 {
+  if(count == 0, 0, bind { var found = 0; } {
+    for k in range(0, len(t.lists)) { when(found == 0 and same-list?(t, k, items, count)) { set found = k + 1; }; };
+    if(found != 0, found, bind { first = len(t.entries); } {
+      for j in range(0, count) { push!(borrow(t.entries), read(offset(items, j))); };
+      push!(borrow(t.lists), make ActionList { first = first; count = count; });
+      len(t.lists);
+    });
+  });
+}
+
+# A location token wrapping `(loc, action-list)` so C++ invoke clauses survive
+# layout reordering and inlining through the backend's location table.
+fn add-mark!(t: ref[Tables], loc: u64, list-id: i64) -> u64 {
+  bind { var found = 0; } {
+    for k in range(0, len(t.marks)) {
+      when(found == 0 and t.marks[k].loc == loc and t.marks[k].action-list == list-id) { set found = k + 1; };
+    };
+    bind { idx = if(found != 0, found, do { push!(borrow(t.marks), make EhMark { loc = loc; action-list = list-id; }); len(t.marks); }); } {
+      TAG-EH | as[u64](idx);
+    };
+  };
+}
+fn mark-loc(t: ref[Tables], mark: u64) -> u64 =
+  if((mark & TAG-EH) != typed[u64](0), t.marks[as[i64](mark ^ TAG-EH) - 1].loc, mark);
+fn mark-list(t: ref[Tables], mark: u64, inlined: list[u64]) -> i64 {
+  choose {
+    (mark & OF-PAIR) != typed[u64](0) => bind { k = as[i64](mark ^ OF-PAIR); } {
+      bind { inner = mark-list(t, inlined[2 * k], inlined); } {
+        if(inner >= 0, inner, mark-list(t, inlined[2 * k + 1], inlined));
+      };
+    };
+    (mark & TAG-EH) != typed[u64](0) => t.marks[as[i64](mark ^ TAG-EH) - 1].action-list;
+    else => 0 - 1;
+  };
+}
 
 # ---------------------------------------------------------------- pointers
 
@@ -86,6 +187,28 @@ fn word-with(a: ref[asm::Asm], symbol: u32) -> u32 {
       buf::emit64!(b, typed[u64](0));
       asm::reloc!(a, asm::SEC-DATA-CONST, at, symbol, asm::R-ABS64, 0);
       asm::sym-add-def!(a, "", asm::SEC-DATA-CONST, at, 8, typed[u8](0));
+    };
+  };
+}
+fn indirect-word!(a: ref[asm::Asm], t: ref[Tables], symbol: u32) -> u32 {
+  bind { var found = NO-SYM; } {
+    for tw in t.type-words { when(found == NO-SYM and tw.symbol == symbol) { set found = tw.word; }; };
+    if(found != NO-SYM, found, bind { w = word-with(a, symbol); } {
+      push!(borrow(t.type-words), make TypeWord { symbol = symbol; word = w; });
+      w;
+    });
+  };
+}
+fn typeinfo!(a: ref[asm::Asm], t: ref[Tables], b: ref[Buf], symbol: u32) -> void {
+  choose {
+    symbol == NO-SYM => word!(b, 0);
+    t.elf => do {
+      asm::reloc!(a, t.landings, b.len, indirect-word!(a, t, symbol), objects::FROM-HERE, 0);
+      word!(b, 0);
+    };
+    else => do {
+      asm::reloc!(a, t.landings, b.len, symbol, objects::TABLE-32, 0);
+      word!(b, 0 - b.len);
     };
   };
 }
@@ -132,12 +255,13 @@ const STOP = 3;                  # nothing may come out of it
 # Every place that throws is told of: one that is not is where the program is to stop,
 # and one told of with nowhere to go is left.
 fn site!(b: ref[Buf], from: i64, to: i64, landing: i64, action: i64) -> void {
-  when(from < to) { number!(b, from); number!(b, to - from); number!(b, landing); byte!(b, action); };
+  when(from < to) { number!(b, from); number!(b, to - from); number!(b, landing); number!(b, action); };
 }
 fn action-said(action: i64) -> i64 = choose { action == CLEANUP => 0; action == CATCH => 1; else => 3; };
 fn number-bytes(n: i64) -> i64 = if(n >= 128, 1 + number-bytes(n >> 7), 1);
 # An unwinder looks at what is before the place a call returns to.
-const WITHIN-CALL = 4;
+fn within-call() -> i64 = if(target::x64?(), 1, 4);
+
 fn landings!(a: ref[asm::Asm], t: ref[Tables], size: i64, rows: list[i64]) -> u32 {
   bind { b = asm::sect-buf(a, t.landings); var sites = invoke Buf.new(); var end = 0; } {
     for j in range(0, len(rows) / 3) {
@@ -146,7 +270,7 @@ fn landings!(a: ref[asm::Asm], t: ref[Tables], size: i64, rows: list[i64]) -> u3
           when(pc - 1 < end or rows[3 * j + 4] != LANDS or (rows[3 * j + 5] & 3) != action or action == 0 or landing > size or landing <= 0) {
             panic("where an exception goes is told amiss: from {} to {} of {}", pc, landing, size);
           };
-          bind { from = max(end, pc - WITHIN-CALL); } {
+          bind { from = max(end, pc - within-call()); } {
             site!(borrow(sites), end, from, 0, 0);
             site!(borrow(sites), from, pc, landing, action-said(action));
           };
@@ -177,6 +301,135 @@ fn landings!(a: ref[asm::Asm], t: ref[Tables], size: i64, rows: list[i64]) -> u3
   };
 }
 
+# Find the C++ action list ID for the call returning at `pc`, using the location rows.
+fn site-list(t: ref[Tables], pc: i64, loc-rows: list[u64], inlined: list[u64]) -> i64 {
+  bind { var best = typed[u64](0); var found = false; } {
+    for k in range(0, len(loc-rows) / 2) {
+      bind { at = as[i64](loc-rows[2 * k]); } {
+        when(at < pc) { set best = loc-rows[2 * k + 1]; set found = true; };
+      };
+    };
+    if(not(found), 0, bind { id = mark-list(t, best, inlined); } { if(id < 0, 0, id); });
+  };
+}
+
+# Mark all type numbers referenced by a filter list starting at byte `start` in `t.filters`.
+fn mark-filter-types!(t: ref[Tables], start: i64, used: mut[list[bool]], max-type: mut[i64]) -> void {
+  bind { var p = start; var done = false; } {
+    while(not(done) and p < len(t.filters)) {
+      bind { var v = 0; var shift = 0; var cont = true; } {
+        while(cont and p < len(t.filters)) {
+          bind { byte = as[i64](t.filters[p]); } {
+            set p = p + 1;
+            set v = v | ((byte & 0x7F) << shift);
+            set shift = shift + 7;
+            when((byte & 0x80) == 0) { set cont = false; };
+          };
+        };
+        if(v == 0, set done = true, do {
+          when(v > max-type) { set max-type = v; };
+          when(v < len(used)) { put(borrow(used), v, true); };
+        });
+      };
+    };
+  };
+}
+
+# Emit a self-contained C++ LSDA for one function: call sites, action records,
+# 0x9B typeinfo table (with module-wide 1-based type numbers), and filter lists.
+fn cpp-landings!(a: ref[asm::Asm], t: ref[Tables], size: i64, rows: list[i64], loc-rows: list[u64], inlined: list[u64]) -> u32 {
+  bind {
+    b = asm::sect-buf(a, t.landings);
+    var sites = invoke Buf.new();
+    var actions = invoke Buf.new();
+    var action-off = repeat[i64](len(t.lists) + 1, 0);
+    var used-types = repeat[bool](len(t.types) + 1, false);
+    var max-type = 0;
+    var has-filters = false;
+    var end = 0;
+  } {
+    for j in range(0, len(rows) / 3) {
+      when(rows[3 * j + 1] == CALLS) {
+        bind { pc = rows[3 * j]; action = rows[3 * j + 2] & 3; landing = rows[3 * j + 3]; } {
+          when(pc - 1 < end or rows[3 * j + 4] != LANDS or (rows[3 * j + 5] & 3) != action or action == 0 or landing > size or landing <= 0) {
+            panic("where an exception goes is told amiss: from {} to {} of {}", pc, landing, size);
+          };
+          bind { list-id = site-list(t, pc, loc-rows, inlined); } {
+            when(list-id > 0 and action-off[list-id] == 0) {
+              put(borrow(action-off), list-id, actions.len + 1);
+              bind { al = t.lists[list-id - 1]; } {
+                for m in range(0, al.count) {
+                  bind { e = t.entries[al.first + m]; } {
+                    buf::sleb!(borrow(actions), e);
+                    buf::sleb!(borrow(actions), if(m + 1 < al.count, 1, 0));
+                    choose {
+                      e > 0 => do {
+                        when(e > max-type) { set max-type = e; };
+                        put(borrow(used-types), e, true);
+                      };
+                      e < 0 => do {
+                        set has-filters = true;
+                        mark-filter-types!(t, 0 - e - 1, borrow(used-types), borrow(max-type));
+                      };
+                      else => do { };
+                    };
+                  };
+                };
+              };
+            };
+            bind { from = max(end, pc - within-call()); } {
+              site!(borrow(sites), end, from, 0, 0);
+              site!(borrow(sites), from, pc, landing, if(list-id > 0, action-off[list-id], 0));
+            };
+          };
+          set end = pc;
+        };
+      };
+    };
+    site!(borrow(sites), end, size, 0, 0);
+    buf::align-to!(b, 4);
+    bind { start = b.len; symbol = asm::sym-add-def!(a, ".sg.lsda", t.landings, b.len, 0, typed[u8](0)); } {
+      byte!(b, 0xFF);
+      if(max-type == 0 and not(has-filters), do {
+        byte!(b, 0xFF);
+        byte!(b, 1);
+        number!(b, sites.len);
+        buf::emit-bytes!(b, sites.data, sites.len);
+        when(actions.len > 0) { buf::emit-bytes!(b, actions.data, actions.len); };
+        buf::align-to!(b, 4);
+      }, do {
+        byte!(b, THROUGH-TABLE);
+        bind { patch-at = b.len; } {
+          word!(b, 0);
+          bind { ttbase-ref = b.len; } {
+            byte!(b, 1);
+            number!(b, sites.len);
+            buf::emit-bytes!(b, sites.data, sites.len);
+            when(actions.len > 0) { buf::emit-bytes!(b, actions.data, actions.len); };
+            buf::align-to!(b, 4);
+            for k in range(0, max-type) {
+              bind { tid = max-type - k; } {
+                typeinfo!(a, t, b, if(used-types[tid], t.types[tid - 1], NO-SYM));
+              };
+            };
+            patch-uleb4!(b, patch-at, b.len - ttbase-ref);
+            when(has-filters) {
+              for fb in t.filters { byte!(b, as[i64](fb)); };
+            };
+            buf::align-to!(b, 4);
+          };
+        };
+      });
+      set asm::sym-at(a, symbol).size = b.len - start;
+      buf::buf-free!(borrow(sites));
+      buf::buf-free!(borrow(actions));
+      free!(borrow(action-off));
+      free!(borrow(used-types));
+      symbol;
+    };
+  };
+}
+
 # ---------------------------------------------------------------- a function
 
 fn onward!(b: ref[Buf], by: i64) -> void { choose {
@@ -198,7 +451,7 @@ fn row!(b: ref[Buf], which: i64, distance: i64) -> void { choose {
     else => do { if(r < 64, byte!(b, IS-AT + r), do { byte!(b, IS-AT-FAR); number!(b, r); }); number!(b, (0 - distance) / 8); };
   }; };
 }; }
-fn frame!(a: ref[asm::Asm], t: ref[Tables], symbol: u32, personality: u32, size: i64, rows: list[i64]) -> void {
+fn frame!(a: ref[asm::Asm], t: ref[Tables], symbol: u32, personality: u32, size: i64, rows: list[i64], loc-rows: list[u64], inlined: list[u64]) -> void {
   bind { b = asm::sect-buf(a, t.frames); handling = (any j in range(0, len(rows) / 3) : rows[3 * j + 1] == CALLS); } {
     when(b.len == 0 and not(t.elf)) { set t.anchor = asm::sym-add-def!(a, ".sg.eh_frame", t.frames, 0, 0, typed[u8](0)); };
     when(handling and t.handling < 0) { set t.handling = shared!(a, t, personality, true); };
@@ -208,7 +461,10 @@ fn frame!(a: ref[asm::Asm], t: ref[Tables], symbol: u32, personality: u32, size:
       word!(b, start + 4 - shared);
       pointer!(a, t, b, symbol);
       if(t.elf, word!(b, size), buf::emit64!(b, as[u64](size)));
-      if(handling, do { byte!(b, pointer-bytes(t)); pointer!(a, t, b, landings!(a, t, size, rows)); }, byte!(b, 0));
+      if(handling, do {
+        byte!(b, pointer-bytes(t));
+        pointer!(a, t, b, if(t.cpp, cpp-landings!(a, t, size, rows, loc-rows, inlined), landings!(a, t, size, rows)));
+      }, byte!(b, 0));
       for j in range(0, len(rows) / 3) {
         when(rows[3 * j] > size) { panic("a place past the end of a function is told of"); };
         when(rows[3 * j + 1] >= 0 - 2) {
@@ -224,7 +480,7 @@ fn frame!(a: ref[asm::Asm], t: ref[Tables], symbol: u32, personality: u32, size:
 
 const STAYS = 0x02000000;        # the stack pointer is where it was; or .eh_frame says
 const IN-FRAMES = 0x03000000;
-fn record!(a: ref[asm::Asm], t: ref[Tables], symbol: u32, personality: u32, rows: list[i64]) -> void {
+fn record!(a: ref[asm::Asm], t: ref[Tables], symbol: u32, personality: u32, rows: list[i64], loc-rows: list[u64], inlined: list[u64]) -> void {
   bind { f = asm::sym-at(a, symbol); } { bind { at = f.off; size = f.size; } {
     unless(t.elf) {
       bind { b = asm::sect-buf(a, t.compact); } {
@@ -235,6 +491,6 @@ fn record!(a: ref[asm::Asm], t: ref[Tables], symbol: u32, personality: u32, rows
         buf::emit-zeros!(b, 16);
       };
     };
-    when(t.elf or len(rows) > 0) { frame!(a, t, symbol, personality, size, rows); };
+    when(t.elf or len(rows) > 0) { frame!(a, t, symbol, personality, size, rows, loc-rows, inlined); };
   }; };
 }

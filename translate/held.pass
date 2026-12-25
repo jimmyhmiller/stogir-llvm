@@ -15,6 +15,7 @@ library
 use "coil.primitive" as p;
 use "native.cir" as cir;
 use "native.cir-ops" as cop;
+use "native-backend.target" as target;
 use "stogir-llvm.bridge" as to;
 use "stogir-llvm.llvm" as llvm;
 use "stogir-llvm.assembler" as text;
@@ -202,6 +203,10 @@ record State {
   # Whether the module says what it was made from, and of its variables too.
   described: bool;
   variables: bool;
+  # Whether the module uses C++ exceptions (__gxx_personality_v0), and whether
+  # the function in hand has a landing pad.
+  cpp-eh: bool;
+  has-landing-pad: bool;
   # The machine whose assembly this may hold, and what the module's own was made.
   cpu: String = "";
   features: String = "";
@@ -311,7 +316,7 @@ fn words-of(s: ref[State], t: Type) -> i64 = choose {
 fn word-type(s: ref[State], t: u32, k: i64) -> i64 = let x = type-of-number(s, t) in choose {
   x.kind == K-POINTER or x.kind == K-BFLOAT => cop::T-I64;
   x.kind == K-INTEGER => if(x.width > 64 and x.width <= 128, cop::T-I128, cop::T-I64);
-  x.kind == K-REAL => choose { x.width == 32 => cop::T-F32; x.width == 64 => cop::T-F64; x.width == 128 => cop::T-I128; else => cop::T-I64; };
+  x.kind == K-REAL => choose { x.width == 32 => cop::T-F32; x.width == 64 => cop::T-F64; x.width == 80 or x.width == 128 => cop::T-I128; else => cop::T-I64; };
   packed(s, t) or mask(s, t) => cop::T-V128;
   x.kind == K-VECTOR or x.kind == K-ARRAY => word-type(s, x.element, k % words(s, x.element));
   x.kind == K-RECORD => let at = field-with(s, x, k, x.count - 1) in word-type(s, at.type, k - at.word);
@@ -384,7 +389,8 @@ fn choose-type!(s: ref[State], t: ref[llvm::LLVMOpaqueType], k: i32) -> u32 { ch
   k == llvm::LLVMVectorTypeKind => vector-of(s, llvm-type(s, llvm::LLVMGetElementType(t)), as[i64](llvm::LLVMGetVectorSize(t)));
   k == llvm::LLVMArrayTypeKind => read-array!(s, t);
   k == llvm::LLVMStructTypeKind => read-record!(s, t);
-  k == llvm::LLVMX86_FP80TypeKind or k == llvm::LLVMPPC_FP128TypeKind => unheld(s, if(k == llvm::LLVMX86_FP80TypeKind, 80, 128));
+  k == llvm::LLVMX86_FP80TypeKind => if(target::x64?(), float(s, 80), unheld(s, 80));
+  k == llvm::LLVMPPC_FP128TypeKind => unheld(s, 128);
   else => shaped(s, K-OTHER, 0, 0, VOID);
 }; }
 # A number nothing here holds, of `w` bits.
@@ -523,8 +529,11 @@ fn exponent-bits(w: i64) -> i64 = choose { w == 16 => 5; w == 32 => 8; w == 64 =
 fn two-to-the(s: ref[State], t: u32, e: i64) -> Held {
   bind { w = width(s, t); bits = exponent-bits(width(s, t)); } {
     bind { biased = min(e + (1 << (bits - 1)) - 1, (1 << bits) - 1); } {
-      if(w == 128, one(s, t, wide-word(s, cop::T-I128, typed[u64](0), as[u64](biased << (63 - bits)))),
-         number-value(s, t, biased << (w - 1 - bits)));
+      choose {
+        w == 128 => one(s, t, wide-word(s, cop::T-I128, typed[u64](0), as[u64](biased << (63 - bits))));
+        w == 80 => one(s, t, wide-word(s, cop::T-I128, typed[u64](0x8000000000000000), as[u64](biased)));
+        else => number-value(s, t, biased << (w - 1 - bits));
+      };
     };
   };
 }

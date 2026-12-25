@@ -13,6 +13,7 @@ use "stogir-llvm.assembler" as text;
 use "stogir-llvm.bridge" as to;
 use "stogir-llvm.held" as held;
 use "stogir-llvm.llvm" as llvm;
+use "stogir-llvm.x87" as x87;
 
 # What a call says to the optimizer besides its landing pad's action
 # (cir/cir.ops): it cannot throw; it throws on from a cleanup.
@@ -93,13 +94,44 @@ fn passable?(s: ref[held::State], t: u32) -> bool =
   (all k in range(0, held::words(s, t)) : not(held::mask(s, scalar-at(s, t, k)) or held::apart?(s, scalar-at(s, t, k)))) and held::kind(s, t) != held::K-OTHER;
 
 fn pass!(s: ref[held::State], c: mut[Call], x: held::Held, signed: bool, more: i64) -> void {
+  pass-arg!(s, borrow(c), x, signed, more, false);
+}
+fn pass-arg!(s: ref[held::State], c: mut[Call], x: held::Held, signed: bool, more: i64, spread: bool) -> void {
   unless(passable?(s, x.type)) { held::fault!(s, "argument of a type no register has", llvm::nothing()); };
   for k in range(0, held::words(s, x.type)) {
     bind { w = held::word-at(s, x, k); at = scalar-at(s, x.type, k); } {
-      push!(borrow(c.args), if(signed and held::small(s, at) and held::width(s, at) < 64,
-                               held::emit(s, cop::OP-SEXT, cop::T-I64, w, held::NO-WORD, held::NO-WORD, held::width(s, at), 0),
-                               crossing(s, at, crosses-as(s, x.type, k), w)));
-      push!(borrow(c.flags), as[u32](if(more == UNNAMED, UNNAMED, flags-of(s, x.type, k, signed) | (going-with(s, x.type, k) << 16) | more)));
+      if(extended-word?(s, x.type, k), do {
+        if(spread, do {
+          push!(borrow(c.args), held::emit(s, cop::OP-LO, cop::T-I64, w, held::NO-WORD, held::NO-WORD, 0, 0));
+          push!(borrow(c.flags), cir::af-stacked(16));
+          push!(borrow(c.args), held::emit(s, cop::OP-HI, cop::T-I64, w, held::NO-WORD, held::NO-WORD, 0, 0));
+          push!(borrow(c.flags), cir::af-stacked(8));
+        }, do {
+          bind { room = to::slot(s.h, 16, 16); } {
+            x87::store80!(s, room, w);
+            copied!(borrow(c), room, to::copied-flags(16, 16) | as[u32](if(more == UNNAMED, UNNAMED, 0)));
+          };
+        });
+      }, do {
+        push!(borrow(c.args), if(signed and held::small(s, at) and held::width(s, at) < 64,
+                                 held::emit(s, cop::OP-SEXT, cop::T-I64, w, held::NO-WORD, held::NO-WORD, held::width(s, at), 0),
+                                 crossing(s, at, crosses-as(s, x.type, k), w)));
+        push!(borrow(c.flags), as[u32](if(more == UNNAMED, UNNAMED, flags-of(s, x.type, k, signed) | (going-with(s, x.type, k) << 16) | more)));
+      });
+    };
+  };
+}
+# Non-x87 words of a return value (x87 words are pushed onto the x87 stack separately).
+fn pass-returns!(s: ref[held::State], c: mut[Call], x: held::Held, signed: bool) -> void {
+  unless(passable?(s, x.type)) { held::fault!(s, "argument of a type no register has", llvm::nothing()); };
+  for k in range(0, held::words(s, x.type)) {
+    unless(extended-word?(s, x.type, k)) {
+      bind { w = held::word-at(s, x, k); at = scalar-at(s, x.type, k); } {
+        push!(borrow(c.args), if(signed and held::small(s, at) and held::width(s, at) < 64,
+                                 held::emit(s, cop::OP-SEXT, cop::T-I64, w, held::NO-WORD, held::NO-WORD, held::width(s, at), 0),
+                                 crossing(s, at, crosses-as(s, x.type, k), w)));
+        push!(borrow(c.flags), as[u32](flags-of(s, x.type, k, signed) | (going-with(s, x.type, k) << 16)));
+      };
     };
   };
 }
@@ -139,15 +171,37 @@ fn word-of(s: ref[held::State], at: u32, from: i64, n: i64) -> u32 {
     };
   };
 }
+fn extended-word?(s: ref[held::State], t: u32, k: i64) -> bool =
+  let at = scalar-at(s, t, k) in held::kind(s, at) == held::K-REAL and held::width(s, at) == 80;
+fn has-extended?(s: ref[held::State], t: u32) -> bool =
+  any k in range(0, held::words(s, t)) : extended-word?(s, t, k);
+# Whether an invoke returning type `t` cannot fit alongside the exception and selector
+# registers (more than two integer registers, or any x87 result on the x87 stack).
+fn too-many-for-pad?(s: ref[held::State], t: u32) -> bool {
+  bind { var integers = 0; var x87s = 0; } {
+    for k in range(0, held::words(s, t)) {
+      bind { kind = crosses-as(s, t, k); } {
+        choose {
+          extended-word?(s, t, k) => set x87s = x87s + 1;
+          kind == cop::T-F32 or kind == cop::T-F64 or kind == cop::T-V128 => do { };
+          else => set integers = integers + if(kind == cop::T-I128, 2, 1);
+        };
+      };
+    };
+    integers > 2 or x87s > 0;
+  };
+}
+
 # LLVM gives back so many values in registers (the back end's `.abi` files), and more in
 # memory it makes room for, which is not done here. What a landing pad is told takes the
 # registers of all but two. On x86-64 a third floating number is on the x87 stack, or a
 # fourth by the `fast` convention, while vectors have four registers.
 fn held-back!(s: ref[held::State], t: u32, pads: bool, fast: bool) -> void {
-  bind { var integers = 0; var reals = 0; var vectors = 0; } {
+  bind { var integers = 0; var reals = 0; var vectors = 0; var x87s = 0; } {
     for k in range(0, held::words(s, t)) {
       bind { kind = crosses-as(s, t, k); } {
         choose {
+          extended-word?(s, t, k) => set x87s = x87s + 1;
           kind == cop::T-F32 or kind == cop::T-F64 => set reals = reals + 1;
           kind == cop::T-V128 => set vectors = vectors + 1;
           else => set integers = integers + if(kind == cop::T-I128, 2, 1);
@@ -155,14 +209,16 @@ fn held-back!(s: ref[held::State], t: u32, pads: bool, fast: bool) -> void {
       };
     };
     when(integers > if(pads, 2, if(target::x64?(), 3, 8)) or reals + vectors > if(target::x64?(), 4, 8)
-         or (target::x64?() and reals > if(fast, 3, 2))) {
+         or (target::x64?() and reals > if(fast, 3, 2)) or x87s > if(pads, 0, 2)) {
       held::fault!(s, "result of more values than there are registers for", llvm::nothing());
     };
   };
 }
 fn expect!(s: ref[held::State], c: mut[Call], t: u32) -> void {
   held-back!(s, t, false, false);
-  for k in range(0, held::words(s, t)) { push!(borrow(c.results), as[u8](crosses-as(s, t, k))); };
+  for k in range(0, held::words(s, t)) {
+    unless(extended-word?(s, t, k)) { push!(borrow(c.results), as[u8](crosses-as(s, t, k))); };
+  };
 }
 # A whole word, as it is.
 fn plainly!(c: mut[Call], w: u32) -> void { push!(borrow(c.args), w); push!(borrow(c.flags), typed[u32](0)); }
@@ -173,8 +229,15 @@ fn made!(s: ref[held::State], c: mut[Call], symbol: u32, callee: u32, action: i6
 }
 # The results from `first` on, as a value of type `t`.
 fn taken(s: ref[held::State], t: u32, call: u32, first: i64) -> held::Held {
-  bind { var all = list[u32]; } {
-    for k in range(0, held::words(s, t)) { push!(borrow(all), crossed(s, t, k, to::result(s.h, call, first + k))); };
+  bind { var all = list[u32]; var popped = list[u32]; var reg = first; var x87-idx = 0; } {
+    for k in range(0, held::words(s, t)) {
+      when(extended-word?(s, t, k)) { push!(borrow(popped), x87::pop-result(s)); };
+    };
+    for k in range(0, held::words(s, t)) {
+      if(extended-word?(s, t, k), do { push!(borrow(all), popped[x87-idx]); set x87-idx = x87-idx + 1; },
+         do { push!(borrow(all), crossed(s, t, k, to::result(s.h, call, reg))); set reg = reg + 1; });
+    };
+    free!(borrow(popped));
     bind { x = if(held::words(s, t) == 0, held::none(), held::gather(s, t, span-of(all))); } { free!(borrow(all)); x; };
   };
 }

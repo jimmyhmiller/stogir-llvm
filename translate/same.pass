@@ -7,7 +7,7 @@
 
 library
 
-use "native-backend.machine" as machine;
+use "stogir-llvm.backend-machine" as machine;
 use "stogir-llvm.bridge" as to;
 
 # A function that may be one with another: what hashing its code gives, which does

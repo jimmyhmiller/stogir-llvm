@@ -1,0 +1,178 @@
+# x87 extended precision (80-bit long double, x86_fp80) on x86-64:
+# held as one T-I128 word (low 64 bits significand, low 16 bits of high word
+# sign + 15-bit biased exponent), put in a 16-byte stack slot around each
+# CIR OP-X87 operation.
+
+library
+
+use "native.cir-ops" as cop;
+use "stogir-llvm.bridge" as to;
+use "stogir-llvm.held" as held;
+
+fn store80!(s: ref[held::State], slot: u32, w: u32) -> void {
+  bind {
+    lo = held::emit(s, cop::OP-LO, cop::T-I64, w, held::NO-WORD, held::NO-WORD, 0, 0);
+    hi = held::emit(s, cop::OP-HI, cop::T-I64, w, held::NO-WORD, held::NO-WORD, 0, 0);
+  } {
+    to::storemem(s.h, slot, lo, 0, 8, typed[i32](0));
+    to::storemem(s.h, slot, hi, 8, 2, typed[i32](0));
+  };
+}
+
+fn load80(s: ref[held::State], slot: u32) -> u32 {
+  bind {
+    lo = to::loadmem(s.h, cop::T-I64, slot, 0, 8, typed[i32](0));
+    hi = to::loadmem(s.h, cop::T-I64, slot, 8, 2, typed[i32](0));
+  } {
+    held::emit(s, cop::OP-PAIR, cop::T-I128, lo, hi, held::NO-WORD, 0, 0);
+  };
+}
+
+fn x87!(s: ref[held::State], what: i64, dst: u32, a: u32, b: u32) -> void {
+  held::emit(s, cop::OP-X87, cop::T-VOID, dst, a, b, what, 0);
+}
+
+# Binary arithmetic: 0 add, 1 sub, 2 mul, 3 div.
+fn op2(s: ref[held::State], what: i64, x: held::Held, y: held::Held) -> held::Held {
+  bind { sa = to::slot(s.h, 16, 16); sb = to::slot(s.h, 16, 16); } {
+    store80!(s, sa, held::word(s, x));
+    store80!(s, sb, held::word(s, y));
+    x87!(s, what, sa, sa, sb);
+    held::one(s, x.type, load80(s, sa));
+  };
+}
+
+# Unary operations: 4 neg, 14 sqrt, 15 abs.
+fn op1(s: ref[held::State], what: i64, x: held::Held) -> held::Held {
+  bind { sa = to::slot(s.h, 16, 16); } {
+    store80!(s, sa, held::word(s, x));
+    x87!(s, what, sa, sa, sa);
+    held::one(s, x.type, load80(s, sa));
+  };
+}
+
+# Convert to x86_fp80: 5 from float, 6 from double, 7 from signed i64.
+fn from-native(s: ref[held::State], what: i64, t: u32, x: held::Held) -> held::Held {
+  bind { sa = to::slot(s.h, 16, 16); } {
+    to::storemem(s.h, sa, held::word(s, x), 0, if(what == 5, 4, 8), typed[i32](0));
+    x87!(s, what, sa, sa, sa);
+    held::one(s, t, load80(s, sa));
+  };
+}
+
+# Convert from x86_fp80: 8 to float, 9 to double.
+fn to-native(s: ref[held::State], what: i64, t: u32, x: held::Held) -> held::Held {
+  bind { sa = to::slot(s.h, 16, 16); } {
+    store80!(s, sa, held::word(s, x));
+    x87!(s, what, sa, sa, sa);
+    held::one(s, t, to::loadmem(s.h, if(what == 8, cop::T-F32, cop::T-F64), sa, 0, if(what == 8, 4, 8), typed[i32](0)));
+  };
+}
+
+# Convert from x86_fp80 to signed i64, rounded toward zero (what = 10).
+fn to-i64(s: ref[held::State], x: held::Held) -> held::Held {
+  bind { sa = to::slot(s.h, 16, 16); cw = to::slot(s.h, 4, 4); } {
+    store80!(s, sa, held::word(s, x));
+    x87!(s, 10, sa, sa, cw);
+    held::one(s, held::int(s, 64), to::loadmem(s.h, cop::T-I64, sa, 0, 8, typed[i32](0)));
+  };
+}
+
+fn icmp(s: ref[held::State], a: u32, b: i64, p: i64) -> u32 =
+  held::emit(s, cop::OP-ICMP, cop::T-I64, a, held::number-word(s, b), held::NO-WORD, p, 0);
+fn band(s: ref[held::State], a: u32, b: u32) -> u32 =
+  held::emit(s, cop::OP-AND, cop::T-I64, a, b, held::NO-WORD, 0, 0);
+fn bor(s: ref[held::State], a: u32, b: u32) -> u32 =
+  held::emit(s, cop::OP-OR, cop::T-I64, a, b, held::NO-WORD, 0, 0);
+fn mask-eq(s: ref[held::State], v: u32, m: i64, k: i64, eq: i64) -> u32 =
+  icmp(s, band(s, v, held::number-word(s, m)), k, eq);
+
+# Compare two x86_fp80 values (what = 11: fucompp + fnstsw).
+# Status word masked by 0x4500 (C3|C2|C0):
+#   a > b: 0x0000, a < b: 0x0100, a == b: 0x4000, unordered: 0x4500.
+fn compare(s: ref[held::State], x: held::Held, y: held::Held, p: i64) -> held::Held {
+  bind { sa = to::slot(s.h, 16, 16); sb = to::slot(s.h, 16, 16); } {
+    store80!(s, sa, held::word(s, x));
+    store80!(s, sb, held::word(s, y));
+    x87!(s, 11, sa, sa, sb);
+    bind { sw = band(s, to::loadmem(s.h, cop::T-I64, sa, 0, 2, typed[i32](0)), held::number-word(s, 0x4500)); } {
+      held::one(s, held::int(s, 1), choose {
+        p == 1 => icmp(s, sw, 0x4000, 0);                                      # oeq
+        p == 2 => icmp(s, sw, 0, 0);                                           # ogt
+        p == 3 => mask-eq(s, sw, 0x0500, 0, 0);                                # oge
+        p == 4 => icmp(s, sw, 0x0100, 0);                                      # olt
+        p == 5 => band(s, mask-eq(s, sw, 0x0400, 0, 0), icmp(s, sw, 0, 1));    # ole
+        p == 6 => mask-eq(s, sw, 0x4400, 0, 0);                                # one
+        p == 7 => mask-eq(s, sw, 0x0400, 0, 0);                                # ord
+        p == 8 => mask-eq(s, sw, 0x0400, 0, 1);                                # uno
+        p == 9 => mask-eq(s, sw, 0x4000, 0, 1);                                # ueq
+        p == 10 => bor(s, icmp(s, sw, 0, 0), icmp(s, sw, 0x4500, 0));          # ugt
+        p == 11 => icmp(s, sw, 0x0100, 1);                                     # uge
+        p == 12 => mask-eq(s, sw, 0x0100, 0, 1);                               # ult
+        p == 13 => icmp(s, sw, 0, 1);                                          # ule
+        p == 14 => icmp(s, sw, 0x4000, 1);                                     # une
+        else => held::number-word(s, if(p == 15, 1, 0));
+      });
+    };
+  };
+}
+
+fn pick-sign(s: ref[held::State], neg: u32, k: i64, below: i64, above: i64) -> u32 =
+  held::emit(s, cop::OP-SELECT, cop::T-I64, neg, held::number-word(s, (k >> below) & 1), held::number-word(s, (k >> above) & 1), 0, 0);
+
+# llvm.is.fpclass for x86_fp80 (explicit integer bit at bit 63, 15-bit exponent in hi[14:0]).
+fn classify(s: ref[held::State], x: held::Held, k: i64) -> held::Held {
+  bind {
+    w = held::word(s, x);
+    lo = held::emit(s, cop::OP-LO, cop::T-I64, w, held::NO-WORD, held::NO-WORD, 0, 0);
+    hi = held::emit(s, cop::OP-HI, cop::T-I64, w, held::NO-WORD, held::NO-WORD, 0, 0);
+  } {
+    bind {
+      neg = mask-eq(s, hi, 0x8000, 0, 1);
+      exp = band(s, hi, held::number-word(s, 0x7FFF));
+      sig-zero = icmp(s, lo, 0, 0);
+      sig-inf = icmp(s, lo, 0 - 0x7FFFFFFFFFFFFFFF - 1, 0);    # lo == 0x8000000000000000
+      int-set = icmp(s, lo, 0, 2);                             # slt 0 => bit 63 set
+      quiet-set = mask-eq(s, lo, 0x4000000000000000, 0, 1);
+      exp-zero = icmp(s, exp, 0, 0);
+      exp-max = icmp(s, exp, 0x7FFF, 0);
+      exp-mid = band(s, icmp(s, exp, 0, 1), icmp(s, exp, 0x7FFF, 1));
+    } {
+      bind {
+        is-zero = band(s, exp-zero, sig-zero);
+        is-sub = band(s, exp-zero, icmp(s, lo, 0, 1));
+        is-norm = band(s, exp-mid, int-set);
+        is-inf = band(s, exp-max, sig-inf);
+        is-nan = band(s, exp-max, icmp(s, lo, 0 - 0x7FFFFFFFFFFFFFFF - 1, 1));
+        is-qnan = band(s, is-nan, quiet-set);
+        is-snan = band(s, is-nan, mask-eq(s, lo, 0x4000000000000000, 0, 0));
+      } {
+        bind {
+          m-nan = bor(s, band(s, is-qnan, held::number-word(s, (k >> 1) & 1)), band(s, is-snan, held::number-word(s, k & 1)));
+          m-zero = band(s, is-zero, pick-sign(s, neg, k, 5, 6));
+          m-sub = band(s, is-sub, pick-sign(s, neg, k, 4, 7));
+          m-norm = band(s, is-norm, pick-sign(s, neg, k, 3, 8));
+          m-inf = band(s, is-inf, pick-sign(s, neg, k, 2, 9));
+        } {
+          held::one(s, held::int(s, 1), bor(s, bor(s, m-nan, m-zero), bor(s, bor(s, m-sub, m-norm), m-inf)));
+        };
+      };
+    };
+  };
+}
+
+# Push an x86_fp80 word onto the x87 stack right before returning (what = 12).
+fn push-result!(s: ref[held::State], w: u32) -> void {
+  bind { sa = to::slot(s.h, 16, 16); } {
+    store80!(s, sa, w);
+    x87!(s, 12, sa, sa, sa);
+  };
+}
+
+# Pop an x86_fp80 word off the x87 stack right after a call (what = 13).
+fn pop-result(s: ref[held::State]) -> u32 {
+  bind { sa = to::slot(s.h, 16, 16); } {
+    x87!(s, 13, sa, sa, sa);
+    load80(s, sa);
+  };
+}

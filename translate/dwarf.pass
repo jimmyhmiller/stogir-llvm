@@ -652,4 +652,6 @@ const OP-fbreg = 0x91;
 const OP-piece = 0x93;
 const OP-form-tls-address = 0x9B;
 const OP-stack-value = 0x9F;
+const OP-entry-value = 0xA3;
 const OP-push-tls-address = 0xE0;      # as GNU has it
+const OP-GNU-entry-value = 0xF3;

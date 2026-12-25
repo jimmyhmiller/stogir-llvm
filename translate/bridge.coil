@@ -9,7 +9,7 @@
 (import "native.cir" :as cir)
 (import "native.cir-ops" :as op)
 (import "native.asm" :as asm)
-(import "native-backend.machine" :as a64)
+(import "stogir-llvm.backend-machine" :as a64)
 (import "native-backend.dump" :as dump)
 (import "native-backend.target" :as target)
 (import "native-backend.rt.graph" :as graph)
@@ -81,6 +81,7 @@
   (asm/asm-free! (field (u h) apart))
   (free! (field (u h) vis))
   (free! (mut (.out (u h))))
+  (unwind/free-tables! (field (u h) eh))
   (alloc/destroy [Unit] (malloc-allocator) (u h)))
 (defn sym [(h u64) (name (ptr i8)) (binding u8) (vis u8)] (-> u32)
   ;; The assembler may have interned runtime symbols since the last declaration.
@@ -178,7 +179,8 @@
   (when (!= personality (cir/none)) (set! (.personality (u h)) personality))
   (if (< (.level (u h)) 2)
       (do (a64/compile-one-in! (f h) (a h) s (.level (u h)) (.debug (u h)) (.work (u h)) text align)
-          (unwind/record! (a h) (field (u h) eh) s personality (.unwind (.out (.work (u h))))))
+          (let [out (field (.work (u h)) out)]
+            (unwind/record! (a h) (field (u h) eh) s personality (.unwind out) (.rows out) (.inlined out))))
       ; Keep a compact, immutable body for the inliner. The builder's
       ; scratch lists can be reused immediately by the next function.
       (let [saved (box! (malloc-allocator) cir/Func (zeroed cir/Func))]
@@ -241,7 +243,7 @@
                 (set! count (+ count 1))
                 (a64/place-code-in! (a h) s body (.text info) (.align info))
                 ; A handler can come with a function put in place of a call.
-                (unwind/record! (a h) (field (u h) eh) s (.personality (u h)) (.unwind body))))))
+                (unwind/record! (a h) (field (u h) eh) s (.personality (u h)) (.unwind body) (.rows body) (.inlined body))))))
         (for [s (.order m)]
           (when (and (a64/reached? m (cast i64 s)) (!= (placed-as h s) s))
             (define-alias h s (placed-as h s))))
@@ -358,6 +360,23 @@
   (when (>= (.level (u h)) 2)
     (set! (.debug-lines (.module (u h))) true)
     (set! (.optimize-debug (a h)) true)))
+;;; C++ exceptions: enable line-table location tracking so invoke action lists survive
+;;; layout reordering and inlining, without turning on full DWARF variable tracking.
+(defn enable-cpp-eh [(h u64)] (-> void)
+  (set! (.cpp (field (u h) eh)) true)
+  (set! (.debug (u h)) true)
+  (when (>= (.level (u h)) 2)
+    (set! (.debug-lines (.module (u h))) true)))
+(defn eh-type [(h u64) (symbol u32)] (-> i64)
+  (unwind/type-number! (field (u h) eh) symbol))
+(defn eh-filter [(h u64) (tids (ptr i64)) (count i64)] (-> i64)
+  (unwind/add-filter! (field (u h) eh) tids count))
+(defn eh-list [(h u64) (items (ptr i64)) (count i64)] (-> i64)
+  (unwind/add-list! (field (u h) eh) items count))
+(defn eh-mark [(h u64) (loc u64) (list-id i64)] (-> u64)
+  (unwind/add-mark! (field (u h) eh) loc list-id))
+(defn eh-mark-loc [(h u64) (mark u64)] (-> u64)
+  (unwind/mark-loc (field (u h) eh) mark))
 (defn set-location [(h u64) (token u64)] (-> void)
   (cir/set-loc! (f h) token))
 ;;; What is said of a variable, for a debugger, where the optimizer is to keep it
@@ -378,8 +397,15 @@
 (const FRAME-ADDRESS 4)
 (const AT-REGISTER 5)
 (const AT-FRAME 6)
+(const ENTRY-REGISTER 7)
+(const AT-ENTRY-REGISTER 8)
 (defn located [(h u64) (symbol u32) (count (ptr i64))] (-> (ptr i64))
   (let [rows (field (elem (mut (.compiled (.module (u h)))) (cast i64 symbol)) said)
+        n (len (p/load rows))]
+    (p/store! count n)
+    (if (= n 0) (p/cast (ptr i64) 0) (elem rows 0))))
+(defn located-steps [(h u64) (symbol u32) (count (ptr i64))] (-> (ptr i64))
+  (let [rows (field (elem (mut (.compiled (.module (u h)))) (cast i64 symbol)) said-steps)
         n (len (p/load rows))]
     (p/store! count n)
     (if (= n 0) (p/cast (ptr i64) 0) (elem rows 0))))

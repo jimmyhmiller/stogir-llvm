@@ -424,6 +424,28 @@ fn describe!(s: ref[held::State], d: ref[debug::Debug]) -> void {
   debug::finish!(d, s);
 }
 
+# Check all functions' personalities before walking: enable C++ EH tables if any
+# function uses __gxx_personality_v0, and refuse C++ and Rust in one module.
+fn check-personalities!(s: ref[held::State]) -> void {
+  bind { var has-rust = false; var has-cpp = false; var f = llvm::LLVMGetFirstFunction(s.module); } {
+    while(not(llvm::nothing?(f))) {
+      when(not(true?(llvm::LLVMIsDeclaration(f))) and llvm::LLVMGetLinkage(f) != llvm::LLVMAvailableExternallyLinkage
+           and true?(llvm::LLVMHasPersonalityFn(f))) {
+        bind { p = llvm::LLVMGetPersonalityFn(f); } {
+          when(walk::rusts?(p)) { set has-rust = true; };
+          when(walk::cpps?(p)) { set has-cpp = true; };
+          when(has-rust and has-cpp) { held::fault!(s, "C++ and Rust exceptions in one module", f); };
+        };
+      };
+      set f = llvm::LLVMGetNextFunction(f);
+    };
+    when(has-cpp and not(has-rust)) {
+      set s.cpp-eh = true;
+      to::enable-cpp-eh(s.h);
+    };
+  };
+}
+
 # Read all of the module: what has no translation is noted, and compiled is only
 # one where nothing is.
 fn import!(s: ref[held::State], d: ref[debug::Debug]) -> void {
@@ -459,6 +481,7 @@ fn import!(s: ref[held::State], d: ref[debug::Debug]) -> void {
   tell-objective-c!(s);
   list-calls!(s, FIRST);
   list-calls!(s, LAST);
+  check-personalities!(s);
   bind { var f = llvm::LLVMGetFirstFunction(s.module); } {
     while(not(llvm::nothing?(f))) {
       unless(true?(llvm::LLVMIsDeclaration(f)) or llvm::LLVMGetLinkage(f) == llvm::LLVMAvailableExternallyLinkage) {

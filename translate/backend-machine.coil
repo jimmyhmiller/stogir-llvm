@@ -1,0 +1,3 @@
+(module stogir-llvm.backend-machine)
+(import "native-backend.target" :as target)
+(target/machine-import "native-backend.machine-{}" :use * :reexport)
