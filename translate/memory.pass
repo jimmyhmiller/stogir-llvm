@@ -334,6 +334,15 @@ fn asked-by-descriptor(s: ref[held::State], symbol: u32) -> u32 {
   };
 }
 
+# The frame of the function `level` calls out from this one, by the chain of them. As
+# with LLVM, a caller that asks past the last frame reads what is there.
+fn frame-of(s: ref[held::State], level: i64) -> u32 {
+  bind { var at = held::emit(s, cop::OP-FRAMEADDR, cop::T-I64, held::NO-WORD, held::NO-WORD, held::NO-WORD, 0, 0); } {
+    for i in range(0, level) { set at = to::loadmem(s.h, cop::T-I64, at, 0, 8, 0); };
+    at;
+  };
+}
+
 # Inline copies and fills can occur in the implementations of memcpy and
 # memset themselves. Keep them as accesses, including when the size is large.
 # A fill repeats the low byte of x. For a copy x is the source address.
