@@ -26,13 +26,13 @@
 
 (defn copy! [(m (ptr llvm/LLVMOpaqueModule)) (f (ptr llvm/LLVMOpaqueValue))] (-> void)
   (let [a (malloc-allocator)
-        name (llvm/name-text f)
+        ; Copied: LLVM takes its own back as `f` gets another.
+        text (llvm/kept-name (llvm/name-text f))
         t (llvm/LLVMGlobalGetValueType f)
         (mut users) (ArrayList::new [(ptr llvm/LLVMOpaqueValue)] a)]
     (defer (free! (mut users)))
-    (llvm/rename! f (str/format a "{}.stogir-copy" name))
-    (let [text (llvm/kept-name name)
-          other (llvm/LLVMAddFunction m text t)]
+    (llvm/rename! f (str/format a "{}.stogir-copy" (llvm/as-text text)))
+    (let [other (llvm/LLVMAddFunction m text t)]
       (llvm/forget text)
       (llvm/LLVMSetFunctionCallConv other (llvm/LLVMGetFunctionCallConv f))
       (llvm/LLVMReplaceAllUsesWith f other)
