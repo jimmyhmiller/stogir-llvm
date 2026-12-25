@@ -275,11 +275,13 @@ fn field-put(s: ref[held::State], n: ref[held::Node]) -> held::Held {
 fn thread-address(s: ref[held::State], n: ref[held::Node]) -> held::Held = held::one(s, n.type, own-address(s, llvm::LLVMGetOperand(n.inst, typed[u32](0))));
 fn own-address(s: ref[held::State], g: ref[llvm::LLVMOpaqueValue]) -> u32 {
   if(to::elf?(s.h), elf-thread-address(s, g), bind { known = held::symbols-get(s, llvm::address-of(g)); t = held::llvm-type(s, llvm::LLVMTypeOf(g)); } {
-    if(known == held::NO-WORD, do { held::fault!(s, "thread's variable", g); held::number-word(s, 0); }, bind { descriptor = held::symbol-word(s, known, 0); } {
+    if(known == held::NO-WORD, do { held::fault!(s, "thread's variable", g); held::number-word(s, 0); },
+     # The optimizer sees that it is the same each time, and asks where it is first wanted.
+     if(s.level >= 2, held::emit(s, cop::OP-TLSADDR, cop::T-I64, held::NO-WORD, held::NO-WORD, held::NO-WORD, as[i64](known), 0), bind { descriptor = held::symbol-word(s, known, 0); } {
       bind { thunk = to::loadmem(s.h, cop::T-I64, descriptor, 0, 8, typed[i32](0)); } {
         held::word(s, calls::through1(s, thunk, t, held::one(s, t, descriptor)));
       };
-    });
+    }));
   });
 }
 fn moved(s: ref[held::State], at: u32, n: i64) -> u32 = if(n == 0, at, to::offset(s.h, at, n));
