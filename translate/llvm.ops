@@ -4,10 +4,11 @@
 # Control, calls and merges are read by walk.pass.
 ops
 
-# Integers, and vectors of them.
-op add 8 (x, y) : x lanewise
-op sub 10 (x, y) : x lanewise
-op mul 12 (x, y) : x lanewise
+# Integers, and vectors of them. `wraps` of a sum, difference or product is 1 if with a sign it does not, 2 if
+# without one, 3 if neither (nsw, nuw): what does would be nothing anybody looks at.
+op add 8 (x, y) : x imm wraps lanewise
+op sub 10 (x, y) : x imm wraps lanewise
+op mul 12 (x, y) : x imm wraps lanewise
 op udiv 14 (x, y) : x lanewise
 op sdiv 15 (x, y) : x lanewise
 op urem 17 (x, y) : x lanewise
@@ -197,6 +198,7 @@ op reduce-fminimum "llvm.vector.reduce.fminimum" (x)
 op reduce-fadd "llvm.vector.reduce.fadd" (start, x) : start
 op reduce-fmul "llvm.vector.reduce.fmul" (start, x) : start
 op partial-add "llvm.vector.partial.reduce.add" (x, y) : x
+op last-active "llvm.experimental.vector.extract.last.active" (x, mask, otherwise) : otherwise
 
 # What says something to an optimizer, and what asks one.
 op assume "llvm.assume" (c) : nothing

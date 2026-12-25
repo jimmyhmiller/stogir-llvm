@@ -149,6 +149,11 @@ rule [o P in reduce-add add, reduce-mul mul, reduce-and and, reduce-or or, reduc
 rule [o P in reduce-add add, reduce-mul mul, reduce-and and, reduce-or or, reduce-xor xor, reduce-smax smax, reduce-smin smin, reduce-umax umax, reduce-umin umin,
       reduce-fmax maxnum, reduce-fmin minnum, reduce-fmaximum maximum, reduce-fminimum minimum] : o(x) =>
   P(o:out(first-lanes(x, power-above(lanes(x)) / 2)), o:out(last-lanes(x, lanes(x) - power-above(lanes(x)) / 2)))
+# The last lane the mask has, of the upper ones if it has any of those.
+rule last-active(x, m, y) when lanes(x) == 1              => select(lane-taken(m, 0), lane-taken(x, 0), y)
+rule last-active(x, m, y)                                 =>
+  n = power-above(lanes(x)) / 2 ;
+  last-active(last-lanes(x, lanes(x) - n), last-lanes(m, lanes(x) - n), last-active(first-lanes(x, n), first-lanes(m, n), y))
 rule [o in reduce-fadd, reduce-fmul] : o(_, _)            => in-order(node)
 rule partial-add(x, y) when lanes(y) == lanes(x)          => add(x, y)
 rule partial-add(x, y)                                    => partial-add(partial-add(x, first-lanes(y, lanes(x))), last-lanes(y, lanes(y) - lanes(x)))

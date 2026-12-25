@@ -43,6 +43,10 @@ rule lshr(const a, const b) when small and b >= 0 and b < width => (a >> b) & on
 rule ashr(const a, const b) when small and b >= 0 and b < width => (sign-extended(a, width) >> b) & ones(width)
 rule trunc(const a) when small                                  => a & ones(width)
 
+# One that is said not to wrap: with a sign it fits as many bits as it has, as CIR's own can say; without one there
+# is nothing above them to be cut off.
+rule [o O in add ADD, sub SUB, mul MUL] : o(x, y) when scalar and width < 64 and width >= 8 and wraps & 1 == 1 => ZEXT(O(extended(x, width), extended(y, width), width), width)
+rule [o O in add ADD, sub SUB, mul MUL] : o(x, y) when scalar and width < 64 and width >= 8 and wraps == 2     => O(x, y)
 # The low bits of a sum do not depend on the high ones of what is added, so a
 # negative constant is left as it is, which an instruction can hold.
 rule [o O in add ADD, sub SUB] : o(x, const k) when small and width < 64 => trim(O(x, sign-extended(k, width)), width)

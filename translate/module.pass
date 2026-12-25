@@ -433,6 +433,30 @@ fn describe!(s: ref[held::State], d: ref[debug::Debug]) -> void {
   debug::finish!(d, s);
 }
 
+# Whether anything in the module makes a number of what may be none (freeze). What an instruction promises of its
+# result is believed wherever that is looked at, and each place that does may make its own of a promise that was not
+# kept: that is nobody's concern as long as nobody may look at it, but what was made a number has to be the same one
+# for all. It may come from another function that is put in place of a call, so the whole module is asked.
+fn freezes?(s: ref[held::State]) -> bool {
+  bind { var f = llvm::LLVMGetFirstFunction(s.module); var r = false; } {
+    while(not(r) and not(llvm::nothing?(f))) {
+      bind { var b = llvm::LLVMGetFirstBasicBlock(f); } {
+        while(not(r) and not(llvm::no-block?(b))) {
+          bind { var i = llvm::LLVMGetFirstInstruction(b); } {
+            while(not(r) and not(llvm::nothing?(i))) {
+              when(llvm::LLVMGetInstructionOpcode(i) == llvm::LLVMFreeze) { set r = true; };
+              set i = llvm::LLVMGetNextInstruction(i);
+            };
+          };
+          set b = llvm::LLVMGetNextBasicBlock(b);
+        };
+      };
+      set f = llvm::LLVMGetNextFunction(f);
+    };
+    r;
+  };
+}
+
 # Check all functions' personalities before walking: enable C++ EH tables if any
 # function uses __gxx_personality_v0, and refuse C++ and Rust in one module.
 fn check-personalities!(s: ref[held::State]) -> void {
@@ -491,6 +515,7 @@ fn import!(s: ref[held::State], d: ref[debug::Debug]) -> void {
   list-calls!(s, FIRST);
   list-calls!(s, LAST);
   check-personalities!(s);
+  set s.promised = s.level >= 2 and not(freezes?(s));
   bind { var f = llvm::LLVMGetFirstFunction(s.module); } {
     while(not(llvm::nothing?(f))) {
       unless(true?(llvm::LLVMIsDeclaration(f)) or llvm::LLVMGetLinkage(f) == llvm::LLVMAvailableExternallyLinkage) {
