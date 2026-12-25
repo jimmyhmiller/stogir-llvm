@@ -233,6 +233,14 @@ rule usub-sat(x, y) when scalar => select(icmp(x, y, ult), 0, sub(x, y))
 rule [o P in sadd-sat sadd-overflow, ssub-sat ssub-overflow] : o(x, y) when scalar =>
   p = P:checked(out)(x, y) ;
   SELECT(extractvalue:truth(out)(p, 1), SELECT(negative(x), least(width), greatest(width)), extractvalue:out(p, 0))
+# Numbers with none of their digits after the point are whole.
+rule umul-fix-sat(x, y, const s) when scalar and s == 0 => p = umul-overflow:checked(out)(x, y) ; select(extractvalue:truth(out)(p, 1), -1, extractvalue:out(p, 0))
+rule smul-fix-sat(x, y, const s) when small and s == 0 =>
+  p = smul-overflow:checked(out)(x, y) ; less = ICMP(XOR(extended(x, width), extended(y, width)), 0, 2) ;
+  SELECT(extractvalue:truth(out)(p, 1), SELECT(less, least(width), greatest(width)), extractvalue:out(p, 0))
+rule smul-fix-sat(x, y, const s) when scalar and s == 0 =>
+  p = smul-overflow:checked(out)(x, y) ;
+  SELECT(extractvalue:truth(out)(p, 1), SELECT(negative(xor(x, y)), least(width), greatest(width)), extractvalue:out(p, 0))
 rule ushl-sat(x, n) when not vector => r = shl(x, n) ; select(icmp(lshr(r, n), x, eq), r, -1)
 rule sshl-sat(x, n) when not vector =>
   r = shl(x, n) ; select(icmp(ashr(r, n), x, eq), r, xor(ashr(x, width - 1), sub(lshr(-1 as out, 1), 0)))

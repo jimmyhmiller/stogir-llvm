@@ -102,6 +102,8 @@ op ssub-sat "llvm.ssub.sat" (x, y) : x lanewise
 op usub-sat "llvm.usub.sat" (x, y) : x lanewise
 op sshl-sat "llvm.sshl.sat" (x, y) : x lanewise
 op ushl-sat "llvm.ushl.sat" (x, y) : x lanewise
+op smul-fix-sat "llvm.smul.fix.sat" (x, y, scale) : x
+op umul-fix-sat "llvm.umul.fix.sat" (x, y, scale) : x
 op sadd-overflow "llvm.sadd.with.overflow" (x, y)
 op uadd-overflow "llvm.uadd.with.overflow" (x, y)
 op ssub-overflow "llvm.ssub.with.overflow" (x, y)
