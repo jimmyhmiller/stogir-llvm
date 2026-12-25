@@ -4,7 +4,9 @@
 # LLVM says the operands in one line: `=&{x0},=r,0,w,~{x1},~{memory}`. First come
 # the outputs, each with `=`; `&` if it is written before all inputs are read; then
 # the inputs, `0` for one in the register of output 0; `!i` for a block the
-# assembly may go to; and after `~` what else it writes.
+# assembly may go to; and after `~` what else it writes. After `*` an operand is what
+# lies at an address, which is given among the inputs for an output as well. `|` is
+# between constraints of which any will do.
 
 library
 
@@ -35,7 +37,8 @@ record Operand {
   fixed: bool = false;
   tied: i64 = 0 - 1;   # an input: the output whose register it is in; an output: its input
   early: bool;
-  memory: bool;        # a direct memory input, or all memory for a clobber
+  memory: bool;        # a memory operand, or all memory for a clobber
+  place: bool = false; # its value is the address of what it is
   register: i64 = 0 - 1;
   type: u32;
   used: bool;          # an output: anything reads it
@@ -47,6 +50,8 @@ construct Operand as operand();
 
 # ---------------------------------------------------------------- operands
 
+# Whether the constraint has the letter `x`.
+fn offers?(code: String, x: i64) -> bool = (any k in range(0, len(code)) : text::at(code, k) == x);
 # One part of the line, from `k` on, as an operand.
 fn operand-said(s: ref[held::State], i: ref[llvm::LLVMOpaqueValue], said: String) -> Operand {
   bind { var o = operand(); var k = 0; } {
@@ -57,9 +62,11 @@ fn operand-said(s: ref[held::State], i: ref[llvm::LLVMOpaqueValue], said: String
       else => set o.role = INPUT;
     };
     when(text::at(said, k) == 38) { set o.early = true; set k = k + 1; };
+    when(text::at(said, k) == 42) { set o.place = true; set o.kind = registers::NO-REGISTER; set o.memory = true; set k = k + 1; };
     bind { code = text::piece(said, k, len(said)); } {
       choose {
         o.way => do { };
+        o.place => do { when(text::digits?(code)) { set o.tied = text::number-in(code); }; };
         text::at(code, 0) == 123 => bind { name = text::piece(code, 1, len(code) - 1); } {
           set o.register = registers::named(name);
           set o.fixed = true;
@@ -71,7 +78,7 @@ fn operand-said(s: ref[held::State], i: ref[llvm::LLVMOpaqueValue], said: String
         };
         text::digits?(code) => set o.tied = text::number-in(code);
         # A direct input with either constraint can use a general register.
-        o.role == INPUT and code == "rm" => set o.kind = registers::GENERAL;
+        o.role == INPUT and offers?(code, 114) and offers?(code, 109) => set o.kind = registers::GENERAL;
         o.role == INPUT and code == "m" => do { set o.kind = registers::NO-REGISTER; set o.memory = true; };
         else => do { set o.kind = registers::kind-said(code); when(o.kind < 0) { held::fault!(s, "operand of assembly", i); }; };
       };
@@ -137,16 +144,17 @@ fn parse!(s: ref[held::State], input: ref[Site], out: mut[list[Operand]]) -> voi
     while(k <= len(line) and len(line) > 0) {
       when(k == len(line) or text::at(line, k) == 44) {
         bind { var o = operand-said(s, input.at, text::piece(line, from, k)); } {
-          when(o.role == OUTPUT) {
+          when(o.role == OUTPUT and not(o.place)) {
             set o.type = if(held::kind(s, result) == held::K-RECORD, held::field-of(s, result, made).type, result);
             set o.used = if(wire::present?(input.unit), input.used[made], read?(input.at, made, held::kind(s, result) == held::K-RECORD));
             set made = made + 1;
           };
-          when(o.role == INPUT and not(o.way)) {
+          when((o.role == INPUT and not(o.way)) or o.place) {
             bind { v = if(wire::present?(input.unit), input.arguments[given], held::value(s, llvm::LLVMGetOperand(input.at, as[u32](given)))); } {
               set o.type = v.type;
               when(o.tied >= 0) {
                 set o.kind = out[o.tied].kind;
+                set o.memory = out[o.tied].memory;
                 bind { mate = element(borrow(out), o.tied); } { set mate.tied = len(out); };
               };
               set o.value = v;
@@ -490,9 +498,9 @@ fn execute!(s: ref[held::State], input: ref[Site], way: mut[u32]) -> held::Held 
   bind { var all = list[Operand]; var out = list[u8]; template = text::asm-text(input.callee); faults = len(s.faults); } {
     parse!(s, input, borrow(all));
     for o in all {
-      # Empty assembly observes the value of a direct memory input. A template
-      # with instructions would need a stack operand in the target's syntax.
-      when(o.role == INPUT and o.memory and not(text::blank?(template))) { held::fault!(s, "memory operand in assembly text", input.at); };
+      # Empty assembly observes the value of a direct memory input, or the address of
+      # another. A template with instructions would need the operand in the target's syntax.
+      when(o.role != WRITTEN and o.memory and not(text::blank?(template))) { held::fault!(s, "memory operand in assembly text", input.at); };
       when(o.role != WRITTEN and o.kind != registers::NO-REGISTER and not(o.carried) and not(o.register == registers::UNUSED and o.role == OUTPUT and not(o.used)) and not(fits?(s, type-in-register(s, o.type, o.kind), o.kind))) { held::fault!(s, "type of an operand of assembly", input.at); };
     };
     bind { x = if(len(s.faults) > faults, held::none(), if(text::blank?(template) and not(goes?(borrow(all))), nothing-run!(s, input, borrow(all)), do {
@@ -533,10 +541,21 @@ fn taken(all: mut[list[Operand]]) -> u64 { bind { var r = typed[u64](0); } { for
 # inputs, and what comes out in their registers is not known to be what went in.
 fn nothing-run!(s: ref[held::State], input: ref[Site], all: mut[list[Operand]]) -> held::Held {
   bind { var made = list[u32]; var seen = list[held::Held]; } {
-    for o in all { push!(borrow(seen), if(o.role == INPUT and (o.kind != registers::NO-REGISTER or o.memory), observed(s, o.value), held::none())); };
-    for o in all { when(o.role == WRITTEN and o.memory) { held::emit(s, cop::OP-ORDER, cop::T-VOID, held::NO-WORD, held::NO-WORD, held::NO-WORD, 0, 0); }; };
+    for o in all { push!(borrow(seen), if((o.role == INPUT or o.place) and (o.kind != registers::NO-REGISTER or o.memory), observed(s, o.value), held::none())); };
+    # What lies at an address that was seen may be read there, and written.
+    when((any k in range(0, len(all)) : all[k].memory and (all[k].role == WRITTEN or all[k].place))) { held::emit(s, cop::OP-ORDER, cop::T-VOID, held::NO-WORD, held::NO-WORD, held::NO-WORD, 0, 0); };
     for k in range(0, len(all)) {
-      when(all[k].role == OUTPUT) {
+      # An output that shares an operand with an input is what that was.
+      when(all[k].role == OUTPUT and all[k].place and all[k].tied >= 0) {
+        bind { mate = all[k].tied; } {
+          choose {
+            not(all[mate].place) => memory::write!(s, held::word-at(s, all[k].value, 0), 0, seen[mate], 0);
+            held::word-at(s, all[mate].value, 0) != held::word-at(s, all[k].value, 0) => held::fault!(s, "assembly that takes one place to another", input.at);
+            else => do { };
+          };
+        };
+      };
+      when(all[k].role == OUTPUT and not(all[k].place)) {
         bind { mate = if(all[k].tied >= 0, all[k].tied, given-in(borrow(all), all[k].register)); } {
           bind { x = if(mate >= 0, if(all[mate].type == all[k].type, seen[mate], held::apply1(s, ops::BITCAST, all[k].type, seen[mate], 0)), held::number-value(s, all[k].type, 0)); } {
             for j in range(0, held::words(s, all[k].type)) { push!(borrow(made), held::word-at(s, x, j)); };
