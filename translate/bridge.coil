@@ -191,6 +191,9 @@
         (a64/module-hint! (.module (u h)) s (!= worth 0) (!= brief 0))
         (push! (mut (field (u h) functions)) (FunctionInfo :text text :align align)))))
 
+;;; No loop of `s`, finished before, goes on for ever and does nothing.
+(defn loops-end [(h u64) (s u32)] (-> void) (a64/module-ends! (.module (u h)) s))
+
 ;;; Compile what can be named from outside, and what that comes to refer to once
 ;;; calls were replaced, on as many threads as rustc has for this unit beside its
 ;;; others.

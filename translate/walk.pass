@@ -38,8 +38,14 @@ fn fact(v: u64, what: u64) -> u64 = v | what;
 
 fn attribute?(v: ref[llvm::LLVMOpaqueValue], kind: u32, index: i64) -> bool =
   kind != typed[u32](0) and not(llvm::no-attribute?(llvm::LLVMGetEnumAttributeAtIndex(v, as[u32](index), kind)));
+# What is said of a call is said at it, or of the function it is known to call.
+fn call-attribute(v: ref[llvm::LLVMOpaqueValue], kind: u32, index: i64) -> ref[llvm::LLVMOpaqueAttributeRef] {
+  bind { own = llvm::LLVMGetCallSiteEnumAttribute(v, as[u32](index), kind); f = llvm::LLVMGetCalledValue(v); } {
+    if(llvm::no-attribute?(own) and function?(f), llvm::LLVMGetEnumAttributeAtIndex(f, as[u32](index), kind), own);
+  };
+}
 fn call-attribute?(v: ref[llvm::LLVMOpaqueValue], kind: u32, index: i64) -> bool =
-  kind != typed[u32](0) and not(llvm::no-attribute?(llvm::LLVMGetCallSiteEnumAttribute(v, as[u32](index), kind)));
+  kind != typed[u32](0) and not(llvm::no-attribute?(call-attribute(v, kind, index)));
 const OF-FUNCTION = 0xFFFFFFFF;
 
 # Rust often gives a landing pad to a call that throws nothing. One here is shown
@@ -136,7 +142,6 @@ fn merges!(s: ref[held::State], b: ref[llvm::LLVMOpaqueBasicBlock]) -> void {
   bind { var i = llvm::LLVMGetFirstInstruction(b); } {
     while(llvm::LLVMGetInstructionOpcode(i) == llvm::LLVMPHI) { variables!(s, i, held::llvm-type(s, llvm::LLVMTypeOf(i))); set i = llvm::LLVMGetNextInstruction(i); };
     when(llvm::LLVMGetInstructionOpcode(i) == llvm::LLVMLandingPad) {
-      set s.has-landing-pad = true;
       variables!(s, i, held::llvm-type(s, llvm::LLVMTypeOf(i)));
     };
   };
@@ -268,9 +273,6 @@ fn eh-type-symbol(s: ref[held::State], v: ref[llvm::LLVMOpaqueValue]) -> u32 {
     });
   });
 }
-fn has-filter?(pad: ref[llvm::LLVMOpaqueValue]) -> bool =
-  any k in range(0, as[i64](llvm::LLVMGetNumClauses(pad))) :
-    llvm::LLVMGetTypeKind(llvm::LLVMTypeOf(llvm::LLVMGetClause(pad, as[u32](k)))) == llvm::LLVMArrayTypeKind;
 fn pad-list!(s: ref[held::State], pad: ref[llvm::LLVMOpaqueValue]) -> i64 {
   bind { n = as[i64](llvm::LLVMGetNumClauses(pad)); var items = list[i64]; } {
     for k in range(0, n) {
@@ -339,8 +341,8 @@ fn call-with(s: ref[held::State], i: ref[llvm::LLVMOpaqueValue], callee: ref[llv
     for k in range(0, as[i64](llvm::LLVMGetNumArgOperands(i))) {
       bind { given = held::value(s, llvm::LLVMGetOperand(i, as[u32](k))); } { bind { t = if(bridged, given.type, passed-as(s, given.type, callee)); x = if(t == given.type, given, held::apply1(s, ops::BITCAST, t, given, 0)); } {
         if(bridged, calls::pass!(s, borrow(c), x, false, 0), if(call-attribute?(i, s.numbers.attributes.byval, k + 1), do {
-          bind { of = llvm::LLVMGetCallSiteEnumAttribute(i, as[u32](k + 1), s.numbers.attributes.byval);
-                 aligned = llvm::LLVMGetCallSiteEnumAttribute(i, as[u32](k + 1), s.numbers.attributes.align); } {
+          bind { of = call-attribute(i, s.numbers.attributes.byval, k + 1);
+                 aligned = call-attribute(i, s.numbers.attributes.align, k + 1); } {
             when(moves and calls::copy-align(aligned) > 16) { held::fault!(s, "alignment of a copied argument in a \"tail\" call", i); };
             if(ends, calls::spread!(s, borrow(c), held::word(s, x), calls::copy-bytes(s, of), calls::copy-align(aligned)),
                calls::copied!(borrow(c), held::word(s, x), calls::copy-flags(s, of, aligned)));
@@ -382,13 +384,8 @@ fn call-with(s: ref[held::State], i: ref[llvm::LLVMOpaqueValue], callee: ref[llv
                   push!(borrow(both), sel);
                   assign!(s, pad-vars, held::gather(s, pad-vars.type, span-of(both)), s.block);
                   free!(borrow(both));
-                  # Normal return sets bit 32 (4294967296). Using LSHR(flag, 32) avoids an extra ZEXT
-                  # use on EQ in adapter/machine.coil so inline.pass way-back matches NE(SHR(flag, 32), 0).
-                  # For C++ filter clauses (where selector < 0 may sign-extend into the high half),
-                  # compare against 4294967296 directly.
-                  bind { ok = if(s.cpp-eh and has-filter?(landing-pad(unwind)),
-                                 held::emit(s, cop::OP-ICMP, cop::T-I64, flag, held::number-word(s, 4294967296), held::NO-WORD, 0, 0),
-                                 held::emit(s, cop::OP-LSHR, cop::T-I64, flag, held::number-word(s, 32), held::NO-WORD, 0, 0)); } {
+                  # An ordinary return says 2 to the 32nd, whole: what a filter of C++ stopped is told by a number below 0.
+                  bind { ok = held::emit(s, cop::OP-ICMP, cop::T-I64, flag, held::number-word(s, 4294967296), held::NO-WORD, 0, 0); } {
                     to::ifbr(s.h, ok, block-of(s, llvm::LLVMGetNormalDest(i)), block-of(s, unwind));
                   };
                 };
@@ -495,6 +492,8 @@ fn switched!(s: ref[held::State], i: ref[llvm::LLVMOpaqueValue]) -> void {
 fn resumed!(s: ref[held::State], i: ref[llvm::LLVMOpaqueValue]) -> void {
   bind { x = held::value(s, llvm::LLVMGetOperand(i, typed[u32](0))); var c = calls::new-call(); } {
     calls::plainly!(borrow(c), held::word-at(s, x, 0));
+    # Which handler it is for is asked by one that comes to be here with what it is put in.
+    when(s.cpp-eh and s.level >= 2) { calls::plainly!(borrow(c), held::word-at(s, x, 1)); };
     calls::made!(s, borrow(c), calls::routine(s, "_Unwind_Resume"), held::NO-WORD, if(s.level >= 2, calls::RESUMES, 0));
     calls::release!(borrow(c));
     to::never(s.h);
@@ -671,6 +670,13 @@ fn received!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue]) -> void {
   when(s.variadic != held::NO-WORD) { variadic::received!(s); };
 }
 
+# Whether `b` ends in a jump back that no promise of progress is made of. Blocks are numbered in an order in
+# which every way round comes to one that is no later than where it is from.
+fn hangs?(s: ref[held::State], b: ref[llvm::LLVMOpaqueBasicBlock]) -> bool {
+  bind { i = llvm::LLVMGetBasicBlockTerminator(b); } {
+    (any k in range(0, as[i64](llvm::LLVMGetNumSuccessors(i))) : block-of(s, llvm::LLVMGetSuccessor(i, as[u32](k))) <= block-of(s, b)) and not(md::said-of-loop?(i, "llvm.loop.mustprogress"));
+  };
+}
 fn body!(s: ref[held::State], d: ref[debug::Debug], f: ref[llvm::LLVMOpaqueValue]) -> void {
   bind { var order = list[ref[llvm::LLVMOpaqueBasicBlock]]; } {
     find-blocks!(s, llvm::LLVMGetEntryBasicBlock(f), borrow(order));
@@ -684,6 +690,7 @@ fn body!(s: ref[held::State], d: ref[debug::Debug], f: ref[llvm::LLVMOpaqueValue
         when(k > 0 and s.level >= 2 and seldom?(s, b)) { to::seldom(s.h, s.block); };
         when(k == 0) { received!(s, f); };
         fill-block!(s, d, f, b);
+        when(s.level >= 2 and not(s.may-hang) and not(attribute?(f, s.numbers.attributes.mustprogress, OF-FUNCTION)) and hangs?(s, b)) { set s.may-hang = true; };
       };
     };
     free!(borrow(order));
@@ -750,7 +757,7 @@ fn begin-function!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue], symbol: u
   held::blocks-reset!(s);
   clear!(borrow(s.words));
   set s.variadic = held::NO-WORD;
-  set s.has-landing-pad = false;
+  set s.may-hang = false;
   clear!(borrow(s.unnamed-words));
   parameters!(s, f);
 }
@@ -776,13 +783,12 @@ fn function!(s: ref[held::State], d: ref[debug::Debug], f: ref[llvm::LLVMOpaqueV
 }
 fn finish!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue], symbol: u32, handler: u32, text: i64, kept: bool) -> void {
   set s.functions = s.functions + 1;
-  bind { cpp-pad = s.cpp-eh and s.has-landing-pad; } {
-    to::finish-function(s.h, symbol, handler,
-      flag(cpp-pad or true?(llvm::LLVMIsFunctionVarArg(llvm::LLVMGlobalGetValueType(f))) or attribute?(f, s.numbers.attributes.noinline, OF-FUNCTION)
-           or attribute?(f, s.numbers.attributes.optnone, OF-FUNCTION) or kept-apart?(s, f)),
-      flag(not(cpp-pad) and attribute?(f, s.numbers.attributes.alwaysinline, OF-FUNCTION)),
-      flag(attribute?(f, s.numbers.attributes.inlinehint, OF-FUNCTION)),
-      flag(attribute?(f, s.numbers.attributes.optsize, OF-FUNCTION) or attribute?(f, s.numbers.attributes.minsize, OF-FUNCTION)),
-      flag((local?(f) or once?(f)) and not(kept) and only-called?(f)), text, as[i64](llvm::LLVMGetAlignment(f)));
-  };
+  to::finish-function(s.h, symbol, handler,
+    flag(true?(llvm::LLVMIsFunctionVarArg(llvm::LLVMGlobalGetValueType(f))) or attribute?(f, s.numbers.attributes.noinline, OF-FUNCTION)
+         or attribute?(f, s.numbers.attributes.optnone, OF-FUNCTION) or kept-apart?(s, f)),
+    flag(attribute?(f, s.numbers.attributes.alwaysinline, OF-FUNCTION)),
+    flag(attribute?(f, s.numbers.attributes.inlinehint, OF-FUNCTION)),
+    flag(attribute?(f, s.numbers.attributes.optsize, OF-FUNCTION) or attribute?(f, s.numbers.attributes.minsize, OF-FUNCTION)),
+    flag((local?(f) or once?(f)) and not(kept) and only-called?(f)), text, as[i64](llvm::LLVMGetAlignment(f)));
+  when(s.level >= 2 and not(s.may-hang)) { to::loops-end(s.h, symbol); };
 }

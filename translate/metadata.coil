@@ -45,6 +45,17 @@
         (let [p (llvm/LLVMGetMDString v (mut size))]
           (if (= p (cast (ptr i8) 0)) "" (cast String (slice::new (cast (ptr u8) p) (cast i64 size))))))))
 
+;;; Whether what is said of the loop that jump `i` goes round has this name.
+(defn said-of-loop? [(i (ptr llvm/LLVMOpaqueValue)) (name String)] (-> bool)
+  (let [c (llvm/LLVMGetTypeContext (llvm/LLVMTypeOf i))
+        v (llvm/LLVMGetMetadata i (llvm/LLVMGetMDKindIDInContext c (cast (ptr i8) (data (cast (slice u8) "llvm.loop"))) (: 9 u32)))]
+    (and (not (llvm/nothing? v))
+         (let [n (llvm/LLVMValueAsMetadata v)]
+           ; (The first is the loop's own, for no two to be one.)
+           (block :found
+             (for [k (range 1 (count c n))] (when (= (text c (operand c n k) 0) name) (return-from :found true)))
+             false)))))
+
 ;;; A type's name, which is LLVM's.
 (defn type-name [(t (ptr llvm/LLVMOpaqueMetadata))] (-> String)
   (let [(mut size) (: 0 u64) p (llvm/LLVMDITypeGetName t (mut size))]

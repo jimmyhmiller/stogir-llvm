@@ -32,7 +32,10 @@ rule [o N in scalar-frint32x frint32x, scalar-frint32z frint32z, scalar-frint64x
 # ---- each lane apart
 rule [o U O in shadd 0 0x00, uhadd 1 0x00, sqadd 0 0x01, uqadd 1 0x01, srhadd 0 0x02, urhadd 1 0x02, shsub 0 0x04, uhsub 1 0x04,
       sqsub 0 0x05, uqsub 1 0x05, sshl 0 0x08, ushl 1 0x08, sqshl 0 0x09, uqshl 1 0x09, srshl 0 0x0A, urshl 1 0x0A, sqrshl 0 0x0B, uqrshl 1 0x0B,
-      sabd 0 0x0E, uabd 1 0x0E, pmul 1 0x13, sqdmulh 0 0x16, sqrdmulh 1 0x16] : o(x, y) => SIMD2(x, y, same3(U, lane-size(width), O))
+      neon-smax 0 0x0C, neon-umax 1 0x0C, neon-smin 0 0x0D, neon-umin 1 0x0D, sabd 0 0x0E, uabd 1 0x0E, pmul 1 0x13, sqdmulh 0 0x16, sqrdmulh 1 0x16] : o(x, y) => SIMD2(x, y, same3(U, lane-size(width), O))
+# By one lane of the other: that lane in all of them first.
+rule [o N in sqdmulh-lane sqdmulh, sqdmulh-laneq sqdmulh, sqrdmulh-lane sqrdmulh, sqrdmulh-laneq sqrdmulh] : o(x, y, const k) =>
+  N:out(x, SIMD1(y, copied(width, k)) as out)
 rule [o U O in cls 0 0x04, sqabs 0 0x07, sqneg 1 0x07, neon-abs 0 0x0B] : o(x) => SIMD1(x, misc(U, lane-size(width), O))
 rule [o U in urecpe 0, ursqrte 1] : o(x)                   => SIMD1(x, misc(U, 2, 0x1C))
 rule [o U in suqadd 0, usqadd 1] : o(x, y)                 => SIMD-ON1(x, y, misc(U, lane-size(width), 0x03))

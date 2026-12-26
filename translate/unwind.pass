@@ -134,17 +134,32 @@ fn add-mark!(t: ref[Tables], loc: u64, list-id: i64) -> u64 {
 }
 fn mark-loc(t: ref[Tables], mark: u64) -> u64 =
   if((mark & TAG-EH) != typed[u64](0), t.marks[as[i64](mark ^ TAG-EH) - 1].loc, mark);
-fn mark-list(t: ref[Tables], mark: u64, inlined: list[u64]) -> i64 {
+# What handles an exception thrown where `mark` says: of the call there, then, if that is in a
+# function put in place of a call, of that call, and so on. `items` is as an ActionList's, but that
+# something is cleaned up is not in it. Whether what is still further out can come to have it.
+fn handlers!(t: ref[Tables], mark: u64, inlined: list[u64], items: mut[list[i64]], told: mut[bool], cleans: mut[bool]) -> bool {
   choose {
     (mark & OF-PAIR) != typed[u64](0) => bind { k = as[i64](mark ^ OF-PAIR); } {
-      bind { inner = mark-list(t, inlined[2 * k], inlined); } {
-        if(inner >= 0, inner, mark-list(t, inlined[2 * k + 1], inlined));
-      };
+      handlers!(t, inlined[2 * k], inlined, borrow(items), borrow(told), borrow(cleans))
+        and handlers!(t, inlined[2 * k + 1], inlined, borrow(items), borrow(told), borrow(cleans));
     };
-    (mark & TAG-EH) != typed[u64](0) => t.marks[as[i64](mark ^ TAG-EH) - 1].action-list;
-    else => 0 - 1;
+    (mark & TAG-EH) != typed[u64](0) => bind { list-id = t.marks[as[i64](mark ^ TAG-EH) - 1].action-list; var goes-on = true; } {
+      set told = true;
+      if(list-id == 0, set cleans = true, bind { l = t.lists[list-id - 1]; } {
+        for j in range(0, l.count) { bind { e = t.entries[l.first + j]; } {
+          if(e == 0, set cleans = true, do {
+            when(goes-on and not(any had in items : had == e)) { push!(borrow(items), e); };
+            when(all?(t, e)) { set goes-on = false; };
+          });
+        }; };
+      });
+      goes-on;
+    };
+    else => true;
   };
 }
+# Whether every exception is for `e`: a handler of any type, or a filter that lets none out.
+fn all?(t: ref[Tables], e: i64) -> bool = if(e > 0, t.types[e - 1] == NO-SYM, t.filters[0 - e - 1] == typed[u8](0));
 
 # ---------------------------------------------------------------- pointers
 
@@ -301,7 +316,7 @@ fn landings!(a: ref[asm::Asm], t: ref[Tables], size: i64, rows: list[i64]) -> u3
   };
 }
 
-# Find the C++ action list ID for the call returning at `pc`, using the location rows.
+# The list of what handles an exception out of the C++ call returning at `pc`, using the location rows.
 fn site-list(t: ref[Tables], pc: i64, loc-rows: list[u64], inlined: list[u64]) -> i64 {
   bind { var best = typed[u64](0); var found = false; } {
     for k in range(0, len(loc-rows) / 2) {
@@ -309,7 +324,12 @@ fn site-list(t: ref[Tables], pc: i64, loc-rows: list[u64], inlined: list[u64]) -
         when(at < pc) { set best = loc-rows[2 * k + 1]; set found = true; };
       };
     };
-    if(not(found), 0, bind { id = mark-list(t, best, inlined); } { if(id < 0, 0, id); });
+    bind { var items = list[i64]; var told = false; var cleans = false; } {
+      when(found) { handlers!(t, best, inlined, borrow(items), borrow(told), borrow(cleans)); };
+      unless(told) { panic("nothing is said of who handles what the call returning at {} throws", pc); };
+      when(cleans and len(items) > 0) { push!(borrow(items), 0); };
+      bind { id = add-list!(t, if(len(items) == 0, zero[ref[i64]], element(borrow(items), 0)), len(items)); } { free!(borrow(items)); id; };
+    };
   };
 }
 
@@ -342,7 +362,7 @@ fn cpp-landings!(a: ref[asm::Asm], t: ref[Tables], size: i64, rows: list[i64], l
     b = asm::sect-buf(a, t.landings);
     var sites = invoke Buf.new();
     var actions = invoke Buf.new();
-    var action-off = repeat[i64](len(t.lists) + 1, 0);
+    var action-off = list[i64];    # where the actions of each list are, from 1; 0 for one that is not here
     var used-types = repeat[bool](len(t.types) + 1, false);
     var max-type = 0;
     var has-filters = false;
@@ -355,6 +375,7 @@ fn cpp-landings!(a: ref[asm::Asm], t: ref[Tables], size: i64, rows: list[i64], l
             panic("where an exception goes is told amiss: from {} to {} of {}", pc, landing, size);
           };
           bind { list-id = site-list(t, pc, loc-rows, inlined); } {
+            while(len(action-off) <= list-id) { push!(borrow(action-off), 0); };
             when(list-id > 0 and action-off[list-id] == 0) {
               put(borrow(action-off), list-id, actions.len + 1);
               bind { al = t.lists[list-id - 1]; } {

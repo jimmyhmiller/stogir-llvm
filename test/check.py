@@ -84,6 +84,15 @@ def several():
                            "float": "fptoui float %e to i64"}[x].replace("%e", f"%e{k}")
                 body.append(f" %e{k} = extractvalue {t} %r, {k}\n %w{k} = {as_word}\n call i32 (ptr, ...) @printf(ptr @said, i64 %w{k})")
             body.append(" ret void\n}")
+    # What is said of an argument only where the function is declared, not at its call, as by Roc.
+    f, takes = f"f{len(given)}", "ptr sret([3 x i64]) align 8{r}, ptr byval([4 x i64]) align 8{v}, i64{x}"
+    given.append(f"define fastcc void @{f}({takes.format(r=' %r', v=' %v', x=' %x')}) noinline {{\n %a = getelementptr i64, ptr %v, i64 3\n %b = load i64, ptr %a\n"
+                 " %c = add i64 %b, %x\n store i64 0, ptr %a\n %d = getelementptr i64, ptr %r, i64 2\n store i64 %c, ptr %d\n ret void\n}")
+    wanted.append(f"declare fastcc void @{f}({takes.format(r='', v='', x='')})")
+    body.append(f"define void @call_{f}() {{\n %r = alloca i64, i32 3, align 8\n %v = alloca [4 x i64], align 8\n %a = getelementptr i64, ptr %v, i64 3\n store i64 81985529216486895, ptr %a\n"
+                f" call fastcc void @{f}(ptr %r, ptr %v, i64 4096)\n %d = getelementptr i64, ptr %r, i64 2\n %e = load i64, ptr %d\n %g = load i64, ptr %a\n"
+                " call i32 (ptr, ...) @printf(ptr @said, i64 %e)\n call i32 (ptr, ...) @printf(ptr @said, i64 %g)\n ret void\n}")
+    count += 2
     calls = "\n ".join(f"call void @call_f{k}()" for k in range(len(given)))
     head = f'target triple = "{here}"\n'
     Path(f"{name}.f.ll").write_text(head + "\n".join(given))

@@ -88,6 +88,7 @@ record Attributes {
   alwaysinline: u32 = llvm::attribute("alwaysinline");
   inlinehint: u32 = llvm::attribute("inlinehint");
   optsize: u32 = llvm::attribute("optsize");
+  mustprogress: u32 = llvm::attribute("mustprogress");
   minsize: u32 = llvm::attribute("minsize");
   nounwind: u32 = llvm::attribute("nounwind");
   noalias: u32 = llvm::attribute("noalias");
@@ -204,10 +205,10 @@ record State {
   # Whether the module says what it was made from, and of its variables too.
   described: bool;
   variables: bool;
-  # Whether the module uses C++ exceptions (__gxx_personality_v0), and whether
-  # the function in hand has a landing pad.
+  # Whether a loop of the function in hand may do nothing for ever: none does that says it makes progress.
+  may-hang: bool;
+  # Whether the module uses C++ exceptions (__gxx_personality_v0).
   cpp-eh: bool;
-  has-landing-pad: bool;
   # The machine whose assembly this may hold, and what the module's own was made.
   cpu: String = "";
   features: String = "";

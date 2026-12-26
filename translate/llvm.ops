@@ -238,6 +238,11 @@ op [dmb, dsb] "llvm.aarch64.*" (kind) : nothing
 op neon-abs "llvm.aarch64.neon.abs" (x)
 op [shadd, uhadd, srhadd, urhadd, shsub, uhsub, sqadd, uqadd, sqsub, uqsub, sshl, ushl, sqshl, uqshl, srshl, urshl, sqrshl, uqrshl,
     sabd, uabd, sqdmulh, sqrdmulh, pmul, suqadd, usqadd, sqshlu] "llvm.aarch64.neon.*" (x, y)
+op neon-smax "llvm.aarch64.neon.smax" (x, y)
+op neon-smin "llvm.aarch64.neon.smin" (x, y)
+op neon-umax "llvm.aarch64.neon.umax" (x, y)
+op neon-umin "llvm.aarch64.neon.umin" (x, y)
+op [sqdmulh-lane, sqdmulh-laneq, sqrdmulh-lane, sqrdmulh-laneq] "llvm.aarch64.neon.*" (x, y, k)
 op [cls, sqabs, sqneg, urecpe, ursqrte] "llvm.aarch64.neon.*" (x)
 op [fabd, fmulx, fmax, fmin, fmaxnm, fminnm, frecps, frsqrts, famax, famin, facge, facgt] "llvm.aarch64.neon.*" (x, y)
 op fscale "llvm.aarch64.neon.fp8.fscale" (x, n)
