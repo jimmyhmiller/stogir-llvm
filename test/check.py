@@ -36,6 +36,8 @@ def c_like(source, level, raw):
     flags = ["-fno-exceptions"] if source.suffix == ".cpp" and "catch (" not in source.read_text() else []
     # A function's callers can be asked for only if each says where the last one's frame is.
     flags += ["-fno-omit-frame-pointer"] if "__builtin_frame_address(1)" in source.read_text() else []
+    # What is about vectors of 32 bytes says so, and is run where there are some.
+    flags += ["-mavx2"] if "__AVX2__" in source.read_text() and wide_registers else []
     name = folder / f"{source.stem}{source.suffix[1:]}{level}{raw}"
     run(driver, *flags, "-O2", source, "-lm", "-o", f"{name}.want")
     run(driver, *flags, f"-O{level}", *(["-Xclang", "-disable-llvm-passes"] if raw and level != "0" else []),
@@ -451,6 +453,7 @@ def own_conventions(convention):
 here = run(clang, "-print-target-triple").strip()
 other = "x86_64-unknown-linux-gnu" if here.startswith(("arm64", "aarch64")) else "aarch64-unknown-linux-gnu"
 arm = here.startswith(("arm64", "aarch64"))
+wide_registers = not arm and Path("/proc/cpuinfo").exists() and " avx2 " in Path("/proc/cpuinfo").read_text()
 jobs = {"library": (library,),
         "several results": (several,),
         "coldcc": (cold,),
