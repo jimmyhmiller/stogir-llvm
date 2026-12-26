@@ -647,12 +647,15 @@ fn access(i: ref[llvm::LLVMOpaqueValue]) -> i64 = let order = llvm::LLVMGetOrder
 # Whether a sum, difference or product says it does not wrap: with a sign 1, without 2.
 fn wraps(i: ref[llvm::LLVMOpaqueValue]) -> i64 =
   if(llvm::LLVMGetNSW(i) != typed[i32](0), 1, 0) | if(llvm::LLVMGetNUW(i) != typed[i32](0), 2, 0);
+# Whether a division is said to leave nothing over.
+fn exact(i: ref[llvm::LLVMOpaqueValue]) -> i64 = if(llvm::LLVMGetExact(i) != typed[i32](0), 1, 0);
 fn instruction-node(s: ref[State], i: ref[llvm::LLVMOpaqueValue], code: i32) -> Node {
   bind { var n = node-of(as[i64](code), llvm-type(s, llvm::LLVMTypeOf(i)), as[i64](llvm::LLVMGetNumOperands(i)), i); } {
     choose {
       code == llvm::LLVMICmp => set n.imm = as[i64](llvm::LLVMGetICmpPredicate(i));
       code == llvm::LLVMFCmp => set n.imm = as[i64](llvm::LLVMGetFCmpPredicate(i));
       s.promised and (code == llvm::LLVMAdd or code == llvm::LLVMSub or code == llvm::LLVMMul) => set n.imm = wraps(i);
+      s.promised and (code == llvm::LLVMSDiv or code == llvm::LLVMUDiv) => set n.imm = exact(i);
       code == llvm::LLVMLoad or code == llvm::LLVMStore => set n.imm = access(i);
       # Order between a thread and its own signal handlers is the compiler's alone.
       code == llvm::LLVMFence => set n.imm = if(llvm::LLVMIsAtomicSingleThread(i) != typed[i32](0), 16, lacks(llvm::LLVMGetOrdering(i)));

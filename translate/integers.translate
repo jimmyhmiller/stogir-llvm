@@ -19,8 +19,10 @@ form trim(x, w)                                        => PAIR(LO(x), ZEXT(HI(x)
 form extended(x, w: number) when w < 64                => SEXT(x, w)
 form extended(x, w) when w == 64 or w == 128           => x
 form extended(x, w)                                    => PAIR(LO(x), SEXT(HI(x), w - 64))
-# How far to shift a value of `w` bits: a word, whatever the value is.
+# How far to shift a value of `w` bits: a word, whatever the value is. Of a half it is said that it is less than
+# 32, as it has to be: the half is then shifted as one.
 form count(n, w: number) when w > 64                   => LO(n)
+form count(n, w) when w == 32                          => AND(n, 31)
 form count(n, _w)                                      => n
 # `n` modulo `w`.
 form modulo(n, w: number) when power(w)                => AND(n, w - 1)
@@ -51,8 +53,10 @@ rule [o O in add ADD, sub SUB, mul MUL] : o(x, y) when scalar and width < 64 and
 # negative constant is left as it is, which an instruction can hold.
 rule [o O in add ADD, sub SUB] : o(x, const k) when small and width < 64 => trim(O(x, sign-extended(k, width)), width)
 rule [o O in add ADD, sub SUB, mul MUL] : o(x, y) when scalar => trim(O(x, y), width)
-rule [o O in udiv UDIV, urem UREM] : o(x, y) when scalar      => O(x, y)
-rule [o O in sdiv SDIV, srem SREM] : o(x, y) when scalar      => trim(O(extended(x, width), extended(y, width)), width)
+rule udiv(x, y) when scalar                                   => UDIV(x, y, exact)
+rule urem(x, y) when scalar                                   => UREM(x, y)
+rule sdiv(x, y) when scalar                                   => trim(SDIV(extended(x, width), extended(y, width), exact), width)
+rule srem(x, y) when scalar                                   => trim(SREM(extended(x, width), extended(y, width)), width)
 rule [o O in and AND, or OR, xor XOR] : o(x, y) when scalar   => O(x, y)
 rule shl(x, n) when scalar                                    => trim(SHL(x, count(n, width)), width)
 rule lshr(x, n) when scalar                                   => LSHR(x, count(n, width))

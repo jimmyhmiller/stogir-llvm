@@ -9,8 +9,9 @@ ops
 op add 8 (x, y) : x imm wraps lanewise
 op sub 10 (x, y) : x imm wraps lanewise
 op mul 12 (x, y) : x imm wraps lanewise
-op udiv 14 (x, y) : x lanewise
-op sdiv 15 (x, y) : x lanewise
+# `exact` is 1 if it is said that nothing is left over.
+op udiv 14 (x, y) : x imm exact lanewise
+op sdiv 15 (x, y) : x imm exact lanewise
 op urem 17 (x, y) : x lanewise
 op srem 18 (x, y) : x lanewise
 op shl 20 (x, n) : x lanewise
