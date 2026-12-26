@@ -66,22 +66,22 @@ rule [o O in minnum FMINNM, maxnum FMAXNM, minimumnum FMINNM, maximumnum FMAXNM]
 form sign-of(t: type): value    => shl(1 as bits-of(t), width(t) - 1)
 rule fneg(x) when native-real(out) => FNEG(x)
 rule fabs(x) when native-real(out) => FABS(x)
-rule fneg(x) when real          => xor(x as bits-of(x), sign-of(x)) as out
-rule fabs(x) when real          => and(x as bits-of(x), sub(sign-of(x), 1)) as out
+rule fneg(x) when real or brain => xor(x as bits-of(x), sign-of(x)) as out
+rule fabs(x) when real or brain => and(x as bits-of(x), sub(sign-of(x), 1)) as out
 rule copysign(x, y) when native-real(out) =>
   from = bitcast:bits-of(x)(x) ; to = bitcast:bits-of(x)(y) ;
   bitcast:out(xor(from, and(xor(from, to), sign-of(x))))
-rule copysign(x, y) when real   => or(and(x as bits-of(x), sub(sign-of(x), 1)), and(y as bits-of(x), sign-of(x))) as out
+rule copysign(x, y) when real or brain => or(and(x as bits-of(x), sub(sign-of(x), 1)), and(y as bits-of(x), sign-of(x))) as out
 
 # Which of ten kinds a real is of, by its bits: `k` has a bit for each asked for. They are
 # a signalling NaN, a quiet one, and then from the least to the greatest: an infinity, normal,
 # subnormal and zero below, and the same above from zero on. So all but a NaN are in pairs.
-form fraction(t: type): number  => if width(t) == 16 then 10 else if width(t) == 32 then 23 else if width(t) == 64 then 52 else 112
+form fraction(t: type): number  => if brain(t) then 7 else if width(t) == 16 then 10 else if width(t) == 32 then 23 else if width(t) == 64 then 52 else 112
 form infinite(t: type): value   => sub(sign-of(t), shl(1 as bits-of(t), fraction(t)))
 form asked-for(k: number, below: number, above: number, negative: value): value =>
   select(negative, ((k >> below) & 1) as int(1), ((k >> above) & 1) as int(1))
 rule is-fpclass(x, const k) when fp80(x) => classify(x, k)
-rule is-fpclass(x, const k) when real(x) =>
+rule is-fpclass(x, const k) when real(x) or brain(x) =>
   all = bitcast:bits-of(x)(x) ; least = shl(1 as bits-of(x), fraction(x)) ; most = infinite(x) ;
   size = and(all, sub(sign-of(x), 1)) ; negative = icmp(all, 0, slt) ;
   quiet = or(most, shl(1 as bits-of(x), fraction(x) - 1)) ;
@@ -155,6 +155,20 @@ rule fcmp(x, y) when quad(x) and predicate == uge-real => asked("__lttf2", x, y,
 rule fcmp(x, y) when quad(x) and predicate == ult-real => asked("__getf2", x, y, slt)
 rule fcmp(x, y) when quad(x) and predicate == ule-real => asked("__gttf2", x, y, sle)
 
+# A bfloat (`brain`) is the first 16 bits of a single, rounded to even from the rest. A double is
+# first made a single whose last bit says that something was lost, so nothing is rounded twice.
+rule fpext(x) when brain(x) and single(out)           => bitcast:out(shl(zext:int(32)(bitcast:int(16)(x)), 16))
+rule fpext(x) when brain(x) and double(out)           => fpext:out(up(x))
+rule fptrunc(x) when single(x) and brain(out)         =>
+  all = bitcast:int(32)(x) ; near = add(all, add(and(lshr(all, 16), 1), 0x7fff)) ;
+  bitcast:out(trunc:int(16)(lshr(select(fcmp(x, x, uno), or(all, 0x400000), near), 16)))
+rule fptrunc(x) when double(x) and brain(out)         =>
+  one = fptrunc:float(32)(x) ; all = bitcast:int(32)(one) ; back = fpext:float(64)(one) ;
+  kept = or(icmp(and(all, 1), 1, eq), fcmp(back, x, ueq)) ;
+  toward = select(fcmp(fabs(back), fabs(x), olt), 1 as int(32), -1 as int(32)) ;
+  fptrunc:out(bitcast:float(32)(select(kept, all, add(all, toward))))
+rule fptrunc(x) when fp80(x) and brain(out)           => routine1("__truncxfbf2", out, x)
+rule fptrunc(x) when quad(x) and brain(out)           => routine1("__trunctfbf2", out, x)
 # From one size to another. A half goes to a quad through a double, which has it.
 rule fpext(x) when half(x) and native-real(out)       => HFEXT(single-bits(x))
 rule fpext(x) when native-real(x) and native-real(out) => FPEXT(x)
@@ -212,7 +226,13 @@ rule fptoui-sat(x) when scalar =>
   fits = select(or(or(low, high), fcmp(x, x, uno)), 0 as x, x) ;
   select(high, -1 as out, fptoui:out(fits))
 
-# From integers. A half takes nothing from 65520 up, so nothing is rounded twice.
+# From integers. A half takes nothing from 65520 up, so nothing is rounded twice. A bfloat does: of
+# a number that no double has, the last bit that one has says whether there is more below it.
+form with-lost(x: value): value => or(and(x, -2048), shl(zext:int(64)(icmp(and(x, 2047), 0, ne)), 11))
+rule sitofp(x) when brain(out) and width(x) == 64 =>
+  fits = icmp(add(x, 1 << 53), 1 << 54, ult) ; fptrunc:out(sitofp:float(64)(select(fits, x, with-lost(x))))
+rule uitofp(x) when brain(out) and width(x) == 64 =>
+  fits = icmp(x, 1 << 53, ult) ; fptrunc:out(uitofp:float(64)(select(fits, x, with-lost(x))))
 rule sitofp(x) when small(x) and native-real(out)  => SITOFP(extended(x, width(x)))
 rule uitofp(x) when small(x) and native-real(out)  => UITOFP(x)
 rule sitofp(x) when small(x) and fp80(out)         => from-native(7, out, if width(x) == 64 then x else sext:int(64)(x))
@@ -220,7 +240,7 @@ rule uitofp(x) when small(x) and width(x) < 64 and fp80(out) => from-native(7, o
 rule uitofp(x) when width(x) == 64 and fp80(out)   =>
   base = from-native(7, out, x) ; select(icmp(x, 0, slt), fadd(base, two-to-the(out, 64)), base)
 rule [o in sitofp, uitofp] : o(x) when small(x) and half(out) => fptrunc:out(o:float(64)(x))
-rule [o in sitofp, uitofp] : o(x) when half(out)   => fptrunc:out(o:reals(x, 32)(x))
+rule [o in sitofp, uitofp] : o(x) when half(out) and not brain(out) => fptrunc:out(o:reals(x, 32)(x))
 rule [o S X in sitofp sext "__floatditf", uitofp zext "__floatunditf"] : o(x) when small(x) and quad(out) => routine1(X, out, if width(x) == 64 then x else S:int(64)(x))
 rule [o S X in sitofp sext "__floattisf", uitofp zext "__floatuntisf"] : o(x) when single(out) => routine1(X, out, if width(x) == 128 then x else S:int(128)(x))
 rule [o S X in sitofp sext "__floattidf", uitofp zext "__floatuntidf"] : o(x) when double(out) => routine1(X, out, if width(x) == 128 then x else S:int(128)(x))

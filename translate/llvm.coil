@@ -355,14 +355,17 @@
     (= kind LLVMAnyComdatSelectionKind)))
 ;;; The name of the group `g` is in, for as long as the process runs. The interface
 ;;; does not give it, but prints it: after `comdat($`, of something small made for that.
+;;; It is in a module of its own, as all of a module is numbered to print one thing in it.
 (defn group-name [(m (ptr LLVMOpaqueModule)) (g (ptr LLVMOpaqueValue))] (-> (ptr i8))
-  (let [small (LLVMAddGlobal m (LLVMTypeOf g) c"")
+  (let [apart (LLVMModuleCreateWithNameInContext c"group" (LLVMGetModuleContext m))
+        small (LLVMAddGlobal apart (LLVMTypeOf g) c"")
         text (do (LLVMSetComdat small (LLVMGetComdat g)) (taken (LLVMPrintValueToString small)))
         mark "comdat($"
         (mut at) (+ (match (find text mark) (Some [at] at) (None [] (panic "no group in {}" text))) (len mark))
         quoted (= (byte-at text at) #\")
         (mut name) (str/StringBuilder::new (malloc-allocator))]
     (LLVMDeleteGlobal small)
+    (LLVMDisposeModule apart)
     (when quoted (set! at (+ at 1)))
     (while (!= (byte-at text at) (if quoted #\" #\)))
       (if (= (byte-at text at) #\\)      ; and its number, in two digits of 16

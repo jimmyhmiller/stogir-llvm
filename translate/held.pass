@@ -29,7 +29,7 @@ const K-VOID = 0;
 const K-INTEGER = 1;
 const K-REAL = 2;
 const K-POINTER = 3;
-# bfloat: 16 bits, and nothing is done with it but to move it.
+# bfloat: the first 16 bits of a single, and all that is done with it is done as one.
 const K-BFLOAT = 4;
 const K-VECTOR = 5;
 const K-RECORD = 6;
@@ -289,6 +289,7 @@ fn words(s: ref[State], t: u32) -> i64 = type-of-number(s, t).words;
 fn vector(s: ref[State], t: u32) -> bool = kind(s, t) == K-VECTOR;
 fn scalar-kind(s: ref[State], t: u32) -> i64 = if(vector(s, t), kind(s, lane-type(s, t)), kind(s, t));
 fn real(s: ref[State], t: u32) -> bool = scalar-kind(s, t) == K-REAL;
+fn brain(s: ref[State], t: u32) -> bool = scalar-kind(s, t) == K-BFLOAT;
 fn integer(s: ref[State], t: u32) -> bool = let k = scalar-kind(s, t) in k == K-INTEGER or k == K-POINTER;
 # One integer or pointer: of a word at most, of two or of more.
 fn small(s: ref[State], t: u32) -> bool = scalar(s, t) and width(s, t) <= 64;

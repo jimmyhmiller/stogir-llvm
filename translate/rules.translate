@@ -11,6 +11,7 @@ given words(t: type): number
 given vector(t: type): test
 given mask(t: type): test
 given real(t: type): test
+given brain(t: type): test
 given scalar(t: type): test
 given integer(t: type): test
 given small(t: type): test
