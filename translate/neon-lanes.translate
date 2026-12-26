@@ -39,6 +39,7 @@ form widened-mask(x, w: number, m: number) when w == m    => x
 form widened-mask(x, w, m)                                => widened-mask(SIMD1(x, 0x0F00A400 | (w << 16)), 2 * w, m)
 form narrowed-mask(x, m: number, w: number) when m == w   => x
 form narrowed-mask(x, m, w)                               => narrowed-mask(SIMD1(x, 0x0E212800 | (lane-size(m / 2) << 22)), m / 2, w)
+form paired-masks(x, y, m: number)                         => SIMD2(x, y, 0x4E001800 | (lane-size(m / 2) << 22))
 form not-any(x)                                           => VXOR(x, each-half(-1))
 form equal(x, y, w: number)                               => SIMD2(x, y, same3(1, lane-size(w), 0x11))
 form compared-as(x, y, w: number, p: number) when p == eq => equal(x, y, w)

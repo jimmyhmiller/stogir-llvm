@@ -10,6 +10,7 @@
 #   bitwise(c, x, y)            bits of `x` where `c` has ones, and of `y` where zeros
 #   widened-mask(x, w, m)       a mask in lanes of `w` bits in lanes of `m`, no fewer
 #   narrowed-mask(x, m, w)      and the other way
+#   paired-masks(x, y, m)       two masks in lanes of `m` as one in lanes half as wide
 #   mask-bits(x, n, w)          a number with a bit for each of `n` lanes of a mask
 #   bits-mask(x, n, w)          and the other way
 #   moved-down(x, n)            the bytes from the `n`-th on
@@ -139,8 +140,8 @@ rule bitcast(x) when loose                                =>
 rule bitcast(x)                                           => reinterpreted(x, out)
 
 # All lanes as one: whole registers first, then the one that is left.
-rule reduce-or(x) when mask(x) and words(x) == 1 and power(lanes(x)) and lanes(x) > 1  => ICMP(OR(VLOW64(x), VHIGH64(x)), 0, 1)
-rule reduce-and(x) when mask(x) and words(x) == 1 and power(lanes(x)) and lanes(x) > 1 => ICMP(AND(VLOW64(x), VHIGH64(x)), -1, 0)
+rule reduce-or(x) when mask(x) and words(x) == 1 and power(lanes(x)) and lanes(x) > 1  => ICMP(some-lane(x), 0, 1)
+rule reduce-and(x) when mask(x) and words(x) == 1 and power(lanes(x)) and lanes(x) > 1 => ICMP(every-lane(x), -1, 0)
 rule [o P in reduce-add add, reduce-mul mul, reduce-and and, reduce-or or, reduce-xor xor, reduce-smax smax, reduce-smin smin, reduce-umax umax, reduce-umin umin,
       reduce-fmax maxnum, reduce-fmin minnum, reduce-fmaximum maximum, reduce-fminimum minimum] : o(x) when lanes(x) == 1 => lane-taken(x, 0)
 rule [o P in reduce-add add, reduce-mul mul, reduce-and and, reduce-or or, reduce-xor xor, reduce-smax smax, reduce-smin smin, reduce-umax umax, reduce-umin umin,
@@ -163,8 +164,10 @@ rule [o in masked-store, masked-scatter] : o(_, _, _)     => masked-stored(node)
 
 # ---- what is left of a register, and two of them together
 rule part(x) when mask(x) and first == 0                  => widened-mask(x, mask-lane(x), mask-lane)
-rule part(x) when mask(x)                                 => trunc:out(part:ints(out, 8)(sext:ints(x, 8)(x), first))
+rule part(x) when mask(x)                                 => widened-mask(moved-down(x, first * mask-lane(x) / 8), mask-lane(x), mask-lane)
 rule part(x) when packed(x) and first == 0                => x as out
 rule part(x) when packed(x)                               => moved-down(x, first * width(x) / 8)
+rule join(x, y) when mask(x) and lanes(x) == lanes(y) and lanes == 2 * lanes(x) and lanes <= 16 and power(lanes) => paired-masks(x, y, mask-lane(x))
+rule join(x, y) when mask(x) and lanes <= 16              => together(narrowed-mask(x, mask-lane(x), mask-lane), narrowed-mask(y, mask-lane(y), mask-lane), lanes(x) * mask-lane / 8)
 rule join(x, y) when mask(x)                              => trunc:out(join:ints(out, 8)(sext:ints(x, 8)(x), sext:ints(y, 8)(y)))
 rule join(x, y) when packed(x)                            => together(x, y, lanes(x) * width / 8)

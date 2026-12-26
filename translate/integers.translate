@@ -63,6 +63,11 @@ rule lshr(x, n) when scalar                                   => LSHR(x, count(n
 rule ashr(x, n) when scalar                                   => trim(ASHR(extended(x, width), count(n, width)), width)
 rule [o O in and OP-AND, or OP-OR, xor OP-XOR] : o(x, y) when wide => wordwise(O, x, y)
 
+# Whether every lane of a mask is ones, or none: of a mask as a number too, and with no such number made.
+form every-lane(x)                                        => AND(VLOW64(x), VHIGH64(x))
+form some-lane(x)                                         => OR(VLOW64(x), VHIGH64(x))
+rule icmp(bitcast(x), const n) when mask(x) and words(x) == 1 and power(lanes(x)) and lanes(x) > 1 and predicate <= ne and n == 0 => ICMP(some-lane(x), 0, predicate - eq)
+rule icmp(bitcast(x), const n) when mask(x) and words(x) == 1 and power(lanes(x)) and lanes(x) > 1 and predicate <= ne and ((n + 1) & ((1 << lanes(x)) - 1)) == 0 => ICMP(every-lane(x), -1, predicate - eq)
 rule icmp(x, y) when scalar(x) and signed-order(predicate) => ICMP(extended(x, width(x)), extended(y, width(x)), order(predicate))
 rule icmp(x, y) when scalar(x)                             => ICMP(x, y, order(predicate))
 rule select(c, x, y) when not vector(c)                    => chosen(c, x, y)

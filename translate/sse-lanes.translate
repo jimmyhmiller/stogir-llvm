@@ -56,6 +56,8 @@ form widened-mask(x, w, m)                            => widened-mask(by-turns(x
 form narrowed-mask(x, m: number, w: number) when m == w => x
 form narrowed-mask(x, m, w) when m == 64              => narrowed-mask(in-order32(x, 0x88), 32, w)
 form narrowed-mask(x, m, w)                           => narrowed-mask(SIMD2(x, x, wholes(if m == 32 then 0x6B else 0x63)), m / 2, w)
+form paired-masks(x, y, m: number) when m == 64       => SIMD2(x, y, with-byte(0xC6, 0x88))
+form paired-masks(x, y, m)                            => SIMD2(x, y, wholes(if m == 32 then 0x6B else 0x63))
 
 # The low bit of each byte. (Bytes are not shifted, and backend/masks.pass knows this one.)
 rule trunc(x) when mask and whole-int(x) and width(x) == 8 => ones = each-half(0x0101010101010101) ; widened-mask(VCEQ8(VAND(x, ones), ones), 8, mask-lane)
