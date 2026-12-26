@@ -70,8 +70,37 @@
           (llvm/LLVMDeleteGlobal g))
         (set! g next)))))
 
-(defn settle! [(m (ptr llvm/LLVMOpaqueModule))] (-> void)
+;;; Whether all that is done with the address `v` is to read there, or at places counted from it.
+(defn only-read? [(v (ptr llvm/LLVMOpaqueValue))] (-> bool)
+  (let [(mut u) (llvm/LLVMGetFirstUse v) (mut yes) true]
+    (while (and yes (not (llvm/no-use? u)))
+      (let [by (llvm/LLVMGetUser u) kind (llvm/LLVMGetValueKind by)]
+        (set! yes
+          (cond (= kind llvm/LLVMInstructionValueKind)
+                  (let [op (llvm/LLVMGetInstructionOpcode by)]
+                    (or (and (= op llvm/LLVMLoad) (= (llvm/LLVMGetVolatile by) (: 0 i32)))
+                        (and (= op llvm/LLVMGetElementPtr) (only-read? by))))
+                (= kind llvm/LLVMConstantExprValueKind)
+                  (and (= (llvm/LLVMGetConstOpcode by) llvm/LLVMGetElementPtr) (only-read? by))
+                :else false))
+        (set! u (llvm/LLVMGetNextUse u))))
+    yes))
+
+;;; A variable of this module alone that nothing writes and whose address goes nowhere is a
+;;; constant, though the program does not say so: many a table is.
+(defn fix-unwritten! [(m (ptr llvm/LLVMOpaqueModule))] (-> void)
+  (let [(mut g) (llvm/LLVMGetFirstGlobal m)]
+    (while (not (llvm/nothing? g))
+      (when (and (or (= (llvm/LLVMGetLinkage g) llvm/LLVMPrivateLinkage) (= (llvm/LLVMGetLinkage g) llvm/LLVMInternalLinkage))
+                 (= (llvm/LLVMIsGlobalConstant g) (: 0 i32)) (= (llvm/LLVMIsThreadLocal g) (: 0 i32))
+                 (= (llvm/LLVMIsExternallyInitialized g) (: 0 i32)) (= (len (llvm/section-text g)) 0)
+                 (not (llvm/nothing? (llvm/LLVMGetInitializer g))) (only-read? g))
+        (llvm/LLVMSetGlobalConstant g (: 1 i32)))
+      (set! g (llvm/LLVMGetNextGlobal g)))))
+
+(defn settle! [(m (ptr llvm/LLVMOpaqueModule)) (level i64)] (-> void)
   (drop-unused! m)
+  (when (> level 0) (fix-unwritten! m))
   (let [(mut f) (llvm/LLVMGetFirstFunction m)]
     (while (not (llvm/nothing? f))
       (settle-function! m f)

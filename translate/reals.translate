@@ -123,7 +123,7 @@ rule modf(x) when double(x) => p = spare(8) ; {routine2("modf", reals(x, 64), x,
 rule fmuladd(x, y, z) when native-real(out) and lacks("fma") => fadd(fmul(x, y), z)
 rule fma(x, y, z) when single(out) and lacks("fma")          => routine3("fmaf", out, x, y, z)
 rule fma(x, y, z) when double(out) and lacks("fma")          => routine3("fma", out, x, y, z)
-rule [o in fma, fmuladd] : o(x, y, z) when native-real(out) => FMA(x, y, z)
+rule [o A in fma 0, fmuladd 1] : o(x, y, z) when native-real(out) => FMA(x, y, z, A)
 rule [o in fma, fmuladd] : o(x, y, z) when fp80(out)        => routine3("fmal", out, x, y, z)
 rule [o in fma, fmuladd] : o(x, y, z) when quad(out)        => routine3("fmaf128", out, x, y, z)
 # A product of halves is exact as a double, and so is its sum with a third but for

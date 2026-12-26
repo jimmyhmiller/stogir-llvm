@@ -141,7 +141,7 @@
           (do
             (start-llvm!)
             (when (.unprotected o) (unprotect! m))
-            (jumps/settle! m)
+            (jumps/settle! m number)
             (copies/own! m)
             (let [unit (to/create (cast i32 number) (cast i32 size) (not (apple? triple)))
                   (mut threads) (max 1 (.threads o))
