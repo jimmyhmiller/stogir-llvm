@@ -521,8 +521,7 @@ fn ends?(code: i32) -> bool =
 fn end!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue], i: ref[llvm::LLVMOpaqueValue], code: i32) -> void { choose {
   code == llvm::LLVMRet => returned!(s, f, i);
   code == llvm::LLVMUncondBr => to::branch(s.h, block-of(s, llvm::LLVMGetSuccessor(i, typed[u32](0))));
-  code == llvm::LLVMCondBr =>
-    to::ifbr(s.h, held::word(s, held::value(s, llvm::LLVMGetCondition(i))), block-of(s, llvm::LLVMGetSuccessor(i, typed[u32](0))), block-of(s, llvm::LLVMGetSuccessor(i, typed[u32](1))));
+  code == llvm::LLVMCondBr => branched!(s, i);
   code == llvm::LLVMSwitch => switched!(s, i);
   code == llvm::LLVMUnreachable => to::never(s.h);
   code == llvm::LLVMResume => resumed!(s, i);
@@ -536,6 +535,89 @@ fn end!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue], i: ref[llvm::LLVMOpa
   };
   code == llvm::LLVMCallBr => goes!(s, i);
   else => do { held::fault!(s, "end of a block", i); to::trap(s.h); };
+}; }
+
+# ---- which way a branch is said to go ----
+
+# Of how many times a branch goes the way it is said not to once: as many as LLVM takes it for.
+const SELDOM = 2000;
+const UNSAID = -1000000007;
+
+fn number(v: ref[llvm::LLVMOpaqueValue]) -> i64 { choose {
+  llvm::LLVMGetValueKind(v) != llvm::LLVMConstantIntValueKind => UNSAID;
+  llvm::LLVMGetIntTypeWidth(llvm::LLVMTypeOf(v)) == typed[u32](1) => as[i64](llvm::LLVMConstIntGetZExtValue(v));
+  else => llvm::LLVMConstIntGetSExtValue(v);
+}; }
+
+# What number `v` is said to be, or is if merge `by` is `known`; UNSAID if neither tells.
+fn said-to-be(s: ref[held::State], v: ref[llvm::LLVMOpaqueValue], by: ref[llvm::LLVMOpaqueValue], known: i64, deep: i64) -> i64 { choose {
+  v == by => known;
+  deep == 0 => UNSAID;
+  llvm::LLVMGetValueKind(v) != llvm::LLVMInstructionValueKind => number(v);
+  else => bind { code = llvm::LLVMGetInstructionOpcode(v); } { choose {
+    code == llvm::LLVMCall => bind { f = llvm::LLVMGetCalledValue(v); } {
+      bind { op = if(function?(f), intrinsic-code(s, f), 0 - 1); } { choose {
+        op != ops::EXPECT and op != ops::EXPECT-PROBABILITY => UNSAID;
+        not(llvm::nothing?(by)) => said-to-be(s, llvm::LLVMGetOperand(v, typed[u32](0)), by, known, deep - 1);
+        op == ops::EXPECT => number(llvm::LLVMGetOperand(v, typed[u32](1)));
+        else => UNSAID;
+      }; };
+    };
+    code == llvm::LLVMZExt => said-to-be(s, llvm::LLVMGetOperand(v, typed[u32](0)), by, known, deep - 1);
+    code == llvm::LLVMTrunc => bind { x = said-to-be(s, llvm::LLVMGetOperand(v, typed[u32](0)), by, known, deep - 1); } { if(x == 0 or x == 1, x, UNSAID); };
+    code == llvm::LLVMXor or code == llvm::LLVMICmp =>
+      bind { x = said-to-be(s, llvm::LLVMGetOperand(v, typed[u32](0)), by, known, deep - 1); y = number(llvm::LLVMGetOperand(v, typed[u32](1))); } { choose {
+        x == UNSAID or y == UNSAID => UNSAID;
+        code == llvm::LLVMXor => x ^ y;
+        llvm::LLVMGetICmpPredicate(v) == llvm::LLVMIntEQ => as[i64](flag(x == y));
+        llvm::LLVMGetICmpPredicate(v) == llvm::LLVMIntNE => as[i64](flag(x != y));
+        else => UNSAID;
+      }; };
+    else => UNSAID;
+  }; };
+}; }
+
+# How the test that block `to` ends with comes out for who comes there from `b`, if it is asked of a merge
+# to which `b` brings a number and is said to come out otherwise: `likely(a && b)`, where `a` was not so.
+fn against-said?(s: ref[held::State], b: ref[llvm::LLVMOpaqueBasicBlock], to: ref[llvm::LLVMOpaqueBasicBlock]) -> bool {
+  bind { var phi = llvm::LLVMGetFirstInstruction(to); last = llvm::LLVMGetBasicBlockTerminator(to); var r = false; } {
+    when(llvm::LLVMGetInstructionOpcode(phi) == llvm::LLVMPHI and llvm::LLVMGetInstructionOpcode(last) == llvm::LLVMCondBr) {
+      bind { said = said-to-be(s, llvm::LLVMGetCondition(last), llvm::nothing(), 0, 8); } {
+        when(said != UNSAID) {
+          while(not(r) and llvm::LLVMGetInstructionOpcode(phi) == llvm::LLVMPHI) {
+            bind { x = number(brought(phi, b)); } {
+              when(x != UNSAID) {
+                bind { is = said-to-be(s, llvm::LLVMGetCondition(last), phi, x, 8); } { set r = is != UNSAID and is != said; };
+              };
+            };
+            set phi = llvm::LLVMGetNextInstruction(phi);
+          };
+        };
+      };
+    };
+    r;
+  };
+}
+
+fn branched!(s: ref[held::State], i: ref[llvm::LLVMOpaqueValue]) -> void {
+  bind { c = llvm::LLVMGetCondition(i); yes = llvm::LLVMGetSuccessor(i, typed[u32](0)); no = llvm::LLVMGetSuccessor(i, typed[u32](1)); b = llvm::LLVMGetInstructionParent(i); } {
+    bind { test = held::word(s, held::value(s, c)); said = if(s.level >= 2, said-to-be(s, c, llvm::nothing(), 0, 8), UNSAID); counted = if(s.level >= 2, md::way-taken(i, 0), 0 - 1); } {
+      bind { by = said-way(s, b, yes, no, said, counted); } { choose {
+        by == 0 and counted > 0 - 1 and counted + md::way-taken(i, 1) > 0 =>
+          to::ifbr-by(s.h, test, block-of(s, yes), block-of(s, no), as[u64](counted), as[u64](md::way-taken(i, 1)));
+        by == 0 => to::ifbr(s.h, test, block-of(s, yes), block-of(s, no));
+        else => to::ifbr-by(s.h, test, block-of(s, yes), block-of(s, no), as[u64](if(by == 1, SELDOM, 1)), as[u64](if(by == 1, 1, SELDOM)));
+      }; };
+    };
+  };
+}
+# Which way it is said to go, the first or the second; 0 if nothing is said.
+fn said-way(s: ref[held::State], b: ref[llvm::LLVMOpaqueBasicBlock], yes: ref[llvm::LLVMOpaqueBasicBlock], no: ref[llvm::LLVMOpaqueBasicBlock], said: i64, counted: i64) -> i64 { choose {
+  said != UNSAID => if(said == 0, 2, 1);
+  s.level < 2 or counted > 0 - 1 => 0;
+  against-said?(s, b, yes) => 2;
+  against-said?(s, b, no) => 1;
+  else => 0;
 }; }
 
 # Assembly that may go on at one of several blocks gives the number of its way.

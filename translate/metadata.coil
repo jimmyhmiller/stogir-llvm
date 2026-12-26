@@ -56,6 +56,16 @@
              (for [k (range 1 (count c n))] (when (= (text c (operand c n k) 0) name) (return-from :found true)))
              false)))))
 
+;;; How often branch `i` is said to go way `k` of the two it has, beside the other; -1 if nothing is.
+;;; (Numbers come last, after one name or two.)
+(defn way-taken [(i (ptr llvm/LLVMOpaqueValue)) (k i64)] (-> i64)
+  (let [c (llvm/LLVMGetTypeContext (llvm/LLVMTypeOf i))
+        v (llvm/LLVMGetMetadata i (llvm/LLVMGetMDKindIDInContext c (cast (ptr i8) (data (cast (slice u8) "prof"))) (: 4 u32)))]
+    (if (llvm/nothing? v) -1
+        (let [n (llvm/LLVMValueAsMetadata v) parts (count c n)]
+          (if (or (< parts 3) (!= (text c n 0) "branch_weights")) -1
+              (cast i64 (llvm/LLVMConstIntGetZExtValue (operand-value c n (+ (- parts 2) k)))))))))
+
 ;;; A type's name, which is LLVM's.
 (defn type-name [(t (ptr llvm/LLVMOpaqueMetadata))] (-> String)
   (let [(mut size) (: 0 u64) p (llvm/LLVMDITypeGetName t (mut size))]

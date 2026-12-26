@@ -290,6 +290,11 @@
         :else (cir/op3! (f h) code ty x y z imm imm2)))
 (defn branch [(h u64) (d u32)] (-> void) (cir/br! (f h) d))
 (defn ifbr [(h u64) (c u32) (t u32) (e u32)] (-> void) (cir/condbr! (f h) c t e))
+;;; The same, where of `yes` and `no` times together it goes the first way `yes`.
+(defn ifbr-by [(h u64) (c u32) (t u32) (e u32) (yes u64) (no u64)] (-> void)
+  (cir/condbr! (f h) c t e)
+  (let [v (cast u32 (- (cir/value-count (f h)) 1))]
+    (cir/branch-profile! (f h) v (: 1 u64) yes no (: 0 u64) (: 0 u64))))
 (defn ret [(h u64) (v u32)] (-> void) (if (= v (cir/none)) (cir/ret0! (f h)) (cir/ret1! (f h) v)))
 (defn trap [(h u64)] (-> void) (cir/trap! (f h)))
 (defn never [(h u64)] (-> void) (cir/never! (f h)))
