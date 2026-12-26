@@ -67,8 +67,9 @@ fn keep-calls!(s: ref[held::State], what: String) -> void {
   bind { g = llvm::named(s.module, what); } {
     unless(llvm::nothing?(g)) {
       held::facts-known-set!(s, llvm::address-of(g), A-LIST);
+      # One that is only named here is another module's list.
       bind { c = llvm::LLVMGetInitializer(g); } {
-        for k in range(0, first-count(s, c)) { held::facts-known-set!(s, llvm::address-of(first-part(c, k, 1)), KEPT); };
+        for k in range(0, if(llvm::nothing?(c), 0, first-count(s, c))) { held::facts-known-set!(s, llvm::address-of(first-part(c, k, 1)), KEPT); };
       };
     };
   };
@@ -77,7 +78,7 @@ fn list-calls!(s: ref[held::State], what: String) -> void {
   bind { g = llvm::named(s.module, what); } {
     unless(llvm::nothing?(g)) {
       bind { c = llvm::LLVMGetInitializer(g); } {
-        bind { n = first-count(s, c); var zeros = repeat[u8](8, typed[u8](0)); } {
+        bind { n = if(llvm::nothing?(c), 0, first-count(s, c)); var zeros = repeat[u8](8, typed[u8](0)); } {
           for place in range(0, n) {
             bind { k = first-at(c, n, place); } {
               bind { of = first-part(c, k, 2); } {
