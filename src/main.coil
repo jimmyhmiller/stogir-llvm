@@ -14,9 +14,12 @@
 
   -O0 -O1 -O2 -O3 -Os -Oz    optimization level (default -O2)
   --threads N                threads for code generation (default 1)
-  --cpu NAME                 as LLVM names it (default: the target's baseline)
+  --cpu NAME                 as LLVM names it, with its features; native for this machine
+                             (default: the target's baseline)
   --features LIST            as LLVM writes them, +lse,+crc
   --ignore-stack-protector   compile functions that ask for one without it
+  --own-conventions          every module with a call or a function by tailcc, preserve_nonecc or
+                             preserve_mostcc is compiled by Stogir: LLVM's code differs in these
   --time                     say how long reading and compiling took")
 
 (defn stop [(why String)] (-> never) (eprintln "stogir-llvm: {}" why) (os/exit 1))
@@ -27,7 +30,7 @@
   (let [a (malloc-allocator)
         count (cast i64 argc)
         (mut input) "" (mut output) "" (mut timed) false (mut k) 1
-        (mut o) (compile/Options :level #\2 :cpu "" :features "" :threads 1 :unprotected false)]
+        (mut o) (compile/Options :level #\2 :cpu "" :features "" :threads 1 :unprotected false :own-conventions false)]
     (while (< k count)
       (let [x (str/from-cstr (primitive/load (primitive/index argv k)))
             valued (or (= x "-o") (= x "--threads") (= x "--cpu") (= x "--features"))
@@ -42,6 +45,7 @@
                               (Some [n] (if (> n 0) (set! (.threads o) n) (misused "--threads needs a positive number")))
                               (None [] (misused "--threads needs a positive number")))
           (= x "--ignore-stack-protector") (set! (.unprotected o) true)
+          (= x "--own-conventions") (set! (.own-conventions o) true)
           (= x "--time") (set! timed true)
           (or (= x "--help") (= x "-h")) (do (println "{}" USAGE) (os/exit 0))
           (and (= (len x) 3) (starts-with? x "-O")) (set! (.level o) (byte-at x 2))

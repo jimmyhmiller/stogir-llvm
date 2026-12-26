@@ -8,7 +8,7 @@
 (import "stogir-llvm.llvm" :as llvm)
 
 ;;; `StogirOptions` and `StogirObject` of the header.
-(defstruct Asked [(level i8) (ignore-stack-protector i8) (threads i32) (cpu (ptr i8)) (features (ptr i8))])
+(defstruct Asked [(level i8) (ignore-stack-protector i8) (own-conventions i8) (threads i32) (cpu (ptr i8)) (features (ptr i8))])
 (defstruct Given [(bytes (ptr u8)) (size u64) (error (ptr i8))])
 
 (extern free :cc (cc/NativeCc::C) [(ptr i8)] (-> void))
@@ -16,9 +16,10 @@
 (defn text [(p (ptr i8))] (-> String) (if (= p (primitive/cast (ptr i8) 0)) "" (str/from-cstr p)))
 (defn options [(o (ptr Asked))] (-> compile/Options)
   (if (= o (primitive/cast (ptr Asked) 0))
-      (compile/Options :level #\2 :cpu "" :features "" :threads 1 :unprotected false)
+      (compile/Options :level #\2 :cpu "" :features "" :threads 1 :unprotected false :own-conventions false)
       (compile/Options :level (cast u8 (.level o)) :cpu (text (.cpu o)) :features (text (.features o))
-                       :threads (cast i64 (.threads o)) :unprotected (!= (.ignore-stack-protector o) (: 0 i8)))))
+                       :threads (cast i64 (.threads o)) :unprotected (!= (.ignore-stack-protector o) (: 0 i8))
+                       :own-conventions (!= (.own-conventions o) (: 0 i8)))))
 (defn give! [(out (ptr Given)) (made compile/Object)] (-> i32)
   (let [bad (> (len (.error made)) 0)]
     (primitive/store! out (Given :bytes (.bytes made) :size (cast u64 (.size made))

@@ -61,6 +61,7 @@ fn fix-kind(x: ref[object::Fix]) -> i64 = choose {
 # LLVM's own name on a Mac for where a section begins, which the linker passes over:
 # what is referred to by it has no name.
 fn where-begun?(s: ref[held::State], y: ref[object::Symbol]) -> bool = not(to::elf?(s.h)) and y.part >= 0 and not(y.outside) and llvm::starts?(y.name, "ltmp");
+fn begun?(s: ref[held::State], y: ref[object::Symbol]) -> bool = where-begun?(s, y) and y.at == 0;
 
 # What foreign.pass writes between two conventions is for this file alone, though the
 # module it is in has to show it.
@@ -103,7 +104,7 @@ fn embed-part!(s: ref[held::State], o: ref[object::Object], code: i64, at: i64, 
           else => to::sym(s.h, llvm::kept-name(y.name), typed[u8](1), typed[u8](8));
         }; } {
           push!(borrow(symbols), symbol);
-          when(y.part >= 0) {
+          when(y.part >= 0 and not(begun?(s, y))) {
              to::define(s.h, symbol, sections[y.part], bases[y.part] + y.at, choose { not(y.outside) or between-conventions?(s, y) => typed[u8](0); y.weak => typed[u8](2); else => typed[u8](1); },
                         as[u8](if(where-begun?(s, y), 3, 0) | if(code >= 0 and (y.part == 0 or y.at > 0), objects::WITHIN, 0) | if(y.hidden and not(between-conventions?(s, y)), 2, 0) | if(y.kept, 16, 0) | if(y.thread, 4, 0)));
              to::sized(s.h, symbol, y.size);

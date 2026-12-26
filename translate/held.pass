@@ -187,7 +187,8 @@ record State {
   in-two: bool;          # debugging information is in a part for the linker and another
   wide: bool;            # the function in hand has registers of more than 128 bits
   promised: bool;        # what an instruction says of its result may be believed (believed?)
-  ours-alone: bool;      # a call is made as LLVM would not make it
+  own-conventions: bool;      # every module with calls that LLVM makes otherwise is compiled here (foreign.pass),
+  between-compilers: bool;    # and whether one was refused as nobody said so
   folding: bool;         # functions whose code is the same may be one (stogir-llvm.same)
   # What is known of the module's functions and variables, by address: which have
   # to be kept though nothing here refers to them (1), and for the linker too (2);
@@ -198,6 +199,8 @@ record State {
   # The block being filled, and where a function's unnamed arguments are.
   block: u32;
   variadic: u32 = NO-WORD;
+  hidden: u32 = NO-WORD;     # where it is to write its result, if that is in no register
+  given-list: i64;              # and whether they came as a list (variadic.pass)
   unnamed-words: list[u32];     # what came in the registers no named argument took,
   unnamed-whole: i64;           # and how many of those are integers
   # Whether others' symbols may take the place of what this defines for them.
@@ -214,6 +217,7 @@ record State {
   features: String = "";
   named-features: list[Feature];
   said-features: String = "";
+  said-cpu: String = "";
   feature-bits: i64;
   embedded: object::Object = object::object();
   asides: list[Aside];

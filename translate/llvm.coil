@@ -76,6 +76,7 @@
   LLVMDIEnumeratorMetadataKind LLVMDISubrangeMetadataKind LLVMDITemplateValueParameterMetadataKind])
 (cimport "llvm-c/Comdat.h" :use [LLVMComdat LLVMGetComdat LLVMSetComdat LLVMGetComdatSelectionKind LLVMAnyComdatSelectionKind LLVMNoDeduplicateComdatSelectionKind])
 (cimport "llvm-c/IRReader.h" :use [LLVMParseIRInContext])
+(cimport "llvm-c/TargetMachine.h" :use [LLVMGetHostCPUName LLVMGetHostCPUFeatures])
 (cimport "llvm-c/Analysis.h" :use [LLVMVerifyModule LLVMReturnStatusAction])
 (cimport "llvm-c/BitReader.h" :use [LLVMParseBitcodeInContext2])
 (cimport "llvm-c/Error.h" :use [LLVMOpaqueError LLVMGetErrorMessage LLVMDisposeErrorMessage])
@@ -96,10 +97,12 @@
   (let [copy (String::copy (malloc-allocator) (cast (slice u8) (str/from-cstr text)))]
     (LLVMDisposeMessage text)
     copy))
-;;; `why`, and the value `v` it is about, if there is one.
+;;; `why`, and the value `v` it is about, if there is one: of a function, from its own line on.
 (defn described [(why String) (v (ptr LLVMOpaqueValue))] (-> String)
   (if (nothing? v) (String::copy (malloc-allocator) (cast (slice u8) why))
-      (let [text (taken (LLVMPrintValueToString v)) all (str/format (malloc-allocator) "{}: {}" why text)]
+      (let [text (taken (LLVMPrintValueToString v)) 
+            start (match (find text "\ndefine ") (Some [at] at) (None [] (match (find text "\ndeclare ") (Some [at] at) (None [] 0))))
+            all (str/format (malloc-allocator) "{}: {}" why (sub text start (len text)))]
         (String::free! (malloc-allocator) text)
         all)))
 
@@ -145,6 +148,9 @@
 (defn kept-name [(name String)] (-> (ptr i8)) (str/to-cstr (malloc-allocator) name))
 (defn no-name [] (-> (ptr i8)) c"")
 (defn as-text [(name (ptr i8))] (-> String) (str/from-cstr name))
+;;; The machine this runs on, for a CPU named "native": its LLVM name, and its features.
+(defn host-cpu [] (-> String) (str/from-cstr (LLVMGetHostCPUName)))
+(defn host-features [] (-> String) (str/from-cstr (LLVMGetHostCPUFeatures)))
 ;;; C's copy of text, which nothing reads any more.
 (defn forget [(text (ptr i8))] (-> void)
   (String::free! (malloc-allocator) (str/from-cstr text)))

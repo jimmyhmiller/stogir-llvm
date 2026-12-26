@@ -161,18 +161,23 @@ fn classify(s: ref[held::State], x: held::Held, k: i64) -> held::Held {
   };
 }
 
-# Push an x86_fp80 word onto the x87 stack right before returning (what = 12).
-fn push-result!(s: ref[held::State], w: u32) -> void {
-  bind { sa = to::slot(s.h, 16, 16); } {
-    store80!(s, sa, w);
-    x87!(s, 12, sa, sa, sa);
+# A float or a double in the x87's own form, at the address it gives; and back.
+fn widened(s: ref[held::State], t: i64, x: u32) -> u32 {
+  bind { from = to::slot(s.h, 8, 8); into = to::slot(s.h, 16, 16); size = if(t == cop::T-F32, 4, 8); } {
+    to::storemem(s.h, from, x, 0, size, typed[i32](0));
+    x87!(s, if(t == cop::T-F32, 5, 6), into, from, from);
+    into;
+  };
+}
+fn narrowed(s: ref[held::State], t: i64, at: u32) -> u32 {
+  bind { into = to::slot(s.h, 8, 8); size = if(t == cop::T-F32, 4, 8); } {
+    x87!(s, if(t == cop::T-F32, 8, 9), into, at, at);
+    to::loadmem(s.h, t, into, 0, size, typed[i32](0));
   };
 }
 
-# Pop an x86_fp80 word off the x87 stack right after a call (what = 13).
-fn pop-result(s: ref[held::State]) -> u32 {
-  bind { sa = to::slot(s.h, 16, 16); } {
-    x87!(s, 13, sa, sa, sa);
-    load80(s, sa);
-  };
-}
+# What the call just made gave back on the x87's stack (13), the first first, at the address it gives.
+fn taken(s: ref[held::State]) -> u32 { bind { at = to::slot(s.h, 16, 16); } { x87!(s, 13, at, at, at); at; }; }
+fn pop-result(s: ref[held::State]) -> u32 = load80(s, taken(s));
+# What the function gives back there (12), the last first, and nothing else after but the return.
+fn give!(s: ref[held::State], at: u32) -> void { x87!(s, 12, at, at, at); }

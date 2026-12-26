@@ -2,7 +2,8 @@
 # the list that is read through. Apple has them all on the stack, and the list is the
 # address of the next. Elsewhere those that fit are in the registers the named ones
 # left, so the function puts all of these where they can be read in order, and makes
-# the record that says so. A list that begins is a copy of that.
+# the record that says so. A list that begins is a copy of that. What is left of a
+# function of another convention is given the list (foreign.pass).
 
 library
 
@@ -18,7 +19,10 @@ use "stogir-llvm.memory" as memory;
 fn whole-registers() -> i64 = if(target::x64?(), 6, 8);
 fn real-registers() -> i64 = 8;
 fn as-record?(s: ref[held::State]) -> bool = target::x64?() or to::elf?(s.h);
-fn list-bytes(s: ref[held::State]) -> i64 = choose { not(as-record?(s)) => 8; target::x64?() => 24; else => 32; };
+const OWN-LIST = 0;
+const GIVEN-ADDRESS = 1;      # the address of the next argument
+const GIVEN-RECORD = 2;       # where the record is
+fn list-bytes(s: ref[held::State]) -> i64 = choose { not(as-record?(s)) or s.given-list == GIVEN-ADDRESS => 8; target::x64?() => 24; else => 32; };
 
 # How many of each the named ones are in. What is of several words is in registers
 # if all of it is.
@@ -26,6 +30,7 @@ record Taken { whole: i64; real: i64; }
 construct Taken as none-taken();
 fn taken-by-named(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue]) -> Taken {
   bind { var r = none-taken(); } {
+    when(s.hidden != held::NO-WORD and target::x64?()) { set r.whole = 1; };
     for i in range(0, as[i64](llvm::LLVMCountParams(f))) {
       bind { t = held::llvm-type(s, llvm::LLVMTypeOf(llvm::LLVMGetParam(f, as[u32](i)))); var k = 0; } {
         unless(calls::elsewhere?(s, f, i + 1)) {
@@ -46,20 +51,21 @@ fn taken-by-named(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue]) -> Taken {
 }
 
 # After the named parameters: the rest of the registers, and where the rest is.
-fn parameters!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue]) -> void {
-  when(as-record?(s)) {
+fn parameters!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue], given: i64) -> void {
+  set s.given-list = given;
+  when(as-record?(s) and given == OWN-LIST) {
     bind { named = taken-by-named(s, f); } {
       for k in range(named.whole, whole-registers()) { push!(borrow(s.unnamed-words), to::arg(s.h, cop::T-I64, typed[u32](0))); };
       for k in range(named.real, real-registers()) { push!(borrow(s.unnamed-words), to::arg(s.h, cop::T-V128, typed[u32](0))); };
       set s.unnamed-whole = whole-registers() - named.whole;
     };
   };
-  set s.variadic = to::vaarea(s.h);
+  set s.variadic = if(given == OWN-LIST, to::vaarea(s.h), to::arg(s.h, cop::T-I64, typed[u32](0)));
 }
 
 # As the function begins: the registers are kept, and the record made.
 fn received!(s: ref[held::State]) -> void {
-  when(as-record?(s)) {
+  when(as-record?(s) and s.given-list == OWN-LIST) {
     bind { whole = whole-registers() * 8; all = len(s.unnamed-words); } {
       bind { room = to::slot(s.h, whole + real-registers() * 16, 16); first = to::slot(s.h, list-bytes(s), 8); reals = real-registers() - (all - s.unnamed-whole); } {
         for k in range(0, s.unnamed-whole) { keep!(s, room, whole - 8 * (s.unnamed-whole - k), s.unnamed-words[k], 8); };
