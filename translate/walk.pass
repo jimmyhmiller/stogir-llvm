@@ -873,6 +873,19 @@ fn function!(s: ref[held::State], d: ref[debug::Debug], f: ref[llvm::LLVMOpaqueV
     };
   };
 }
+# Below -O2, where functions are compiled one at a time: one that is always to be put in the place of
+# its calls is so put there, and is itself compiled only if there is another use of it.
+fn always?(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue]) -> bool =
+  attribute?(f, s.numbers.attributes.alwaysinline, OF-FUNCTION) and not(attribute?(f, s.numbers.attributes.noinline, OF-FUNCTION))
+    and not(true?(llvm::LLVMIsFunctionVarArg(llvm::LLVMGlobalGetValueType(f))))
+    and not(foreign::foreign?(llvm::LLVMGetFunctionCallConv(f))) and not(kept-apart?(s, f));
+fn keep!(s: ref[held::State], d: ref[debug::Debug], f: ref[llvm::LLVMOpaqueValue]) -> void {
+  bind { symbol = held::symbols-get(s, llvm::address-of(f)); handler = personality(s, f); } {
+    begin-function!(s, f, symbol);
+    unless(refused-numbers!(s, f)) { body!(s, d, f); };
+    when(len(s.faults) == 0) { to::keep-function(s.h, symbol, handler); };
+  };
+}
 fn finish!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue], symbol: u32, handler: u32, text: i64, kept: bool) -> void {
   set s.functions = s.functions + 1;
   to::finish-function(s.h, symbol, handler,

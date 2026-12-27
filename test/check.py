@@ -335,6 +335,19 @@ def constant_lanes():
         assert run(f"{name}.got") == run(f"{name}.want"), run(f"{name}.got") + run(f"{name}.want")
 
 
+def in_place(level):
+    """Functions that always go in the place of their calls do so where nothing else is, are not there themselves, and a debugger is told of them."""
+    name = folder / f"in-place-{level}"
+    run(clang, "-g", f"-O{level}", "-fno-stack-protector", "-Xclang", "-disable-llvm-passes", "-emit-llvm", "-c", programs / "in-place.c", "-o", f"{name}.bc")
+    run(tool, f"-O{level}", f"{name}.bc", "-o", f"{name}.o")
+    names = run(llvm / "llvm-nm", f"{name}.o")
+    assert "main" in names and "twice" not in names and "quad" not in names, names
+    told = run(llvm / "llvm-dwarfdump", "--verify", f"{name}.o") and run(llvm / "llvm-dwarfdump", f"{name}.o")
+    placed = re.findall(r'DW_TAG_inlined_subroutine\s+DW_AT_abstract_origin\s+\(0x\w+ "(\w+)"\)', told)
+    # At -O1 the first of the two is found to print nothing, and nothing is left of it but a number.
+    assert placed == (["quad", "twice", "twice"] if level == "0" else ["quad", "twice"]), placed
+
+
 def lanes_moved():
     """Bytes are shifted a half, a quarter and an eighth of the way, each by a bit of the count, and by a count that turns out to be known at once; and the rest that AVX2 has one instruction for."""
     name = folder / "lanes-moved"
@@ -537,6 +550,7 @@ jobs = {"library": (library,),
         "a rotate by a number spread to every lane": (spread,),
         **({} if arm else {"lanes shifted and chosen": (lanes_moved,)}),
         "a lane of a constant": (constant_lanes,),
+        **{f"put in the place of its calls -O{level}": (in_place, level) for level in "01"},
         "a call that gives a short integer returned": (called_last,),
         "what was read through is not null": (read_first, "", False),
         "what was read through may be null where that is said": (read_first, "null_pointer_is_valid", True),

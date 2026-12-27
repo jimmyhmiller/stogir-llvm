@@ -531,16 +531,53 @@ fn import!(s: ref[held::State], d: ref[debug::Debug]) -> void {
   check-personalities!(s);
   set s.promised = s.level >= 2 and not(freezes?(s));
   unless(reaches-zero?(s)) { to::nothing-at-zero(s.h); };
+  when(s.level < 2) { keep-always!(s, d); };
   bind { var f = llvm::LLVMGetFirstFunction(s.module); } {
     while(not(llvm::nothing?(f))) {
-      unless(true?(llvm::LLVMIsDeclaration(f)) or llvm::LLVMGetLinkage(f) == llvm::LLVMAvailableExternallyLinkage) {
-        walk::function!(s, d, f, if(len(llvm::section-text(f)) > 0, said-section(s, f), 0), kept?(s, f) or kept-in-group?(s, f));
-      };
+      unless(true?(llvm::LLVMIsDeclaration(f)) or llvm::LLVMGetLinkage(f) == llvm::LLVMAvailableExternallyLinkage or replaced?(s, f)) { make-function!(s, d, f); };
       set f = llvm::LLVMGetNextFunction(f);
     };
   };
+  when(s.level < 2) { make-wanted!(s, d); };
   aside::make!(s);
   foreign::make!(s);
+}
+
+fn make-function!(s: ref[held::State], d: ref[debug::Debug], f: ref[llvm::LLVMOpaqueValue]) -> void {
+  walk::function!(s, d, f, if(len(llvm::section-text(f)) > 0, said-section(s, f), 0), kept?(s, f) or kept-in-group?(s, f));
+}
+# Below -O2, those that go in the place of every call are read before any other is compiled.
+fn keep-always!(s: ref[held::State], d: ref[debug::Debug]) -> void {
+  bind { var f = llvm::LLVMGetFirstFunction(s.module); } {
+    while(not(llvm::nothing?(f))) {
+      when(not(true?(llvm::LLVMIsDeclaration(f))) and walk::always?(s, f)) { walk::keep!(s, d, f); };
+      set f = llvm::LLVMGetNextFunction(f);
+    };
+  };
+}
+# One of those that nothing but calls here can name.
+fn replaced?(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue]) -> bool =
+  s.level < 2 and (calls::local?(f) or walk::once?(f)) and walk::always?(s, f) and calls::only-called?(f)
+    and not(kept?(s, f) or kept-in-group?(s, f));
+# A call of one is left where it cannot be replaced; then it is compiled after all, and
+# what it calls may be wanted for that.
+fn make-wanted!(s: ref[held::State], d: ref[debug::Debug]) -> void {
+  bind { var again = true; } {
+    while(again) {
+      set again = false;
+      bind { var f = llvm::LLVMGetFirstFunction(s.module); } {
+        while(not(llvm::nothing?(f))) {
+          bind { symbol = held::symbols-get(s, llvm::address-of(f)); } {
+            when(not(true?(llvm::LLVMIsDeclaration(f))) and replaced?(s, f) and to::still-wanted?(s.h, symbol) and not(to::defined?(s.h, symbol))) {
+              make-function!(s, d, f);
+              set again = len(s.faults) == 0;
+            };
+          };
+          set f = llvm::LLVMGetNextFunction(f);
+        };
+      };
+    };
+  };
 }
 
 # The module for LTO to read.
