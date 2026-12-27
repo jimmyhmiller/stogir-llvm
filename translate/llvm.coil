@@ -74,7 +74,7 @@
   LLVMDILexicalBlockMetadataKind LLVMDILocalVariableMetadataKind LLVMDILexicalBlockFileMetadataKind
   LLVMDIBasicTypeMetadataKind LLVMDIDerivedTypeMetadataKind LLVMDICompositeTypeMetadataKind LLVMDISubroutineTypeMetadataKind
   LLVMDIEnumeratorMetadataKind LLVMDISubrangeMetadataKind LLVMDITemplateValueParameterMetadataKind])
-(cimport "llvm-c/Comdat.h" :use [LLVMComdat LLVMGetComdat LLVMSetComdat LLVMGetComdatSelectionKind LLVMAnyComdatSelectionKind LLVMNoDeduplicateComdatSelectionKind])
+(cimport "llvm-c/Comdat.h" :use [LLVMComdat LLVMGetComdat LLVMSetComdat LLVMGetOrInsertComdat LLVMSetComdatSelectionKind LLVMGetComdatSelectionKind LLVMAnyComdatSelectionKind LLVMNoDeduplicateComdatSelectionKind])
 (cimport "llvm-c/IRReader.h" :use [LLVMParseIRInContext])
 (cimport "llvm-c/TargetMachine.h" :use [LLVMGetHostCPUName LLVMGetHostCPUFeatures])
 (cimport "llvm-c/Analysis.h" :use [LLVMVerifyModule LLVMReturnStatusAction])
@@ -374,5 +374,11 @@
         (do (push! (mut name) (byte-at text at)) (set! at (+ at 1)))))
     (String::free! (malloc-allocator) text)
     (kept-name (finish! (mut name)))))
+;;; Puts `f`, of module `m`, in the group there that `g` is in, in a module of its own.
+(defn same-group! [(m (ptr LLVMOpaqueModule)) (f (ptr LLVMOpaqueValue)) (of (ptr LLVMOpaqueModule)) (g (ptr LLVMOpaqueValue))] (-> void)
+  (when (grouped? g)
+    (let [group (LLVMGetOrInsertComdat m (group-name of g))]
+      (LLVMSetComdatSelectionKind group (LLVMGetComdatSelectionKind (LLVMGetComdat g)))
+      (LLVMSetComdat f group))))
 (defn hex-digit [(c u8)] (-> i64)
   (cast i64 (if (<= c #\9) (- c #\0) (+ (- (| c (: 32 u8)) #\a) (: 10 u8)))))

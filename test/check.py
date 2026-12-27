@@ -479,6 +479,44 @@ def wide_calls(attributes, flags):
     assert run(f"{name}.got") == "117 216 315 414 513 612 711 810 \n", run(f"{name}.got")
 
 
+SHARED = """
+#include <stdio.h>
+typedef long long wide __attribute__((vector_size(32)));
+template <int N> __attribute__((noinline)) wide mixed(wide a, wide b) {
+  static long long calls = 0;
+  return a * N + b + ++calls;
+}
+wide NAME(wide x) { return mixed<3>(x, mixed<5>(x, x)); }
+#ifdef MAIN
+wide other(wide);
+int main() {
+  wide x = {1, 20, 300, 4000};
+  for (int k = 0; k < 3; k++) { x = other(NAME(x)); printf("%lld %lld %lld %lld\\n", x[0], x[1], x[2], x[3]); }
+}
+#endif
+"""
+
+
+def one_of_several(level, flags):
+    """What two files both have, of which the linker keeps one's: a function of wide vectors is two here, which stay together."""
+    made = {}
+    for part, more in [("main", ["-DNAME=own", "-DMAIN"]), ("other", ["-DNAME=other"])]:
+        name = folder / f"several-{part}{level}{len(flags)}"
+        Path(f"{name}.cpp").write_text(SHARED)
+        run(clang + "++", "-O1", "-mavx2", *flags, *more, "-c", f"{name}.cpp", "-o", f"{name}.theirs.o")
+        run(clang + "++", "-O1", "-mavx2", *flags, *more, "-c", "-emit-llvm", f"{name}.cpp", "-o", f"{name}.bc")
+        run(tool, f"-O{level}", f"{name}.bc", "-o", f"{name}.ours.o")
+        made[part] = name
+    said = {}
+    for a in ("ours", "theirs"):
+        for b in ("ours", "theirs"):
+            for first, second in ((f"{made['main']}.{a}.o", f"{made['other']}.{b}.o"), (f"{made['other']}.{b}.o", f"{made['main']}.{a}.o")):
+                exe = f"{made['main']}.{a}.{b}.{first == f'{made["main"]}.{a}.o'}"
+                run(clang + "++", first, second, "-o", exe)
+                said[a, b, first] = run(exe)
+    assert len(set(said.values())) == 1, said
+
+
 UNNAMED = """
 #include <stdarg.h>
 #include <stdio.h>
@@ -650,6 +688,9 @@ if not arm:
     jobs["a wide vector across a call, AVX from --cpu"] = (wide_calls, "nounwind", ["--cpu", "x86-64-v3"])
     jobs["a wide vector across a call, AVX from target-cpu"] = (wide_calls, '"target-cpu"="x86-64-v3"', [])
     jobs["a wide vector across a call, AVX from +avx2"] = (wide_calls, '"target-features"="+avx2"', [])
+    for level in ("0", "3"):
+        jobs[f"one of several of a wide vector's -O{level}"] = (one_of_several, level, [])
+        jobs[f"one of several of a wide vector's, in sections -O{level}"] = (one_of_several, level, ["-ffunction-sections"])
     for level in ("0", "2"):
         jobs[f"unnamed arguments beside a wide vector, and Windows' -O{level}"] = (unnamed, level)
 for source in sorted(programs.glob("*.c*")):

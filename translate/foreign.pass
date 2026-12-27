@@ -258,6 +258,8 @@ fn turn!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue]) -> void {
         enter!(s, f, enters, within, type, between(s, type));
         llvm::LLVMSetLinkage(enters, linkage);
         llvm::LLVMSetVisibility(enters, seen);
+        # The linker keeps one file's of what several have, and there both have to be, or neither.
+        llvm::same-group!(beside(s), enters, s.module, f);
         llvm::LLVMSetFunctionCallConv(f, CONVENTION-C);
         llvm::LLVMSetLinkage(f, llvm::LLVMInternalLinkage);
         # The other module is the only one to call it, perhaps.
