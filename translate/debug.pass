@@ -913,7 +913,9 @@ fn apply-steps!(d: ref[Debug], out: ref[dw::Section], how: i64) -> void {
               does == 5 => dw::OP-xor;
               does == 6 => dw::OP-shl;
               does == 7 => dw::OP-shr;
-              else => dw::OP-shra;
+              does == 8 => dw::OP-shra;
+              does == 9 => dw::OP-div;
+              else => panic("a variable is made by step {}", does);
             });
           };
         };
