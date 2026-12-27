@@ -278,6 +278,29 @@ def spread():
         assert re.search(r"psrld\s+\$0x10", code) and "0xffffffffffffffe0" not in code, code
 
 
+READ_FIRST = """
+declare i32 @nothing_there()
+define i32 @read(ptr %p) ATTRIBUTES {
+  %x = load i32, ptr %p
+  %c = icmp eq ptr %p, null
+  br i1 %c, label %a, label %b
+a:
+  %r = call i32 @nothing_there()
+  ret i32 %r
+b:
+  ret i32 %x
+}
+"""
+
+
+def read_first(attributes, asked):
+    """What was read through is not null, unless the function says that something may be there."""
+    name = folder / f"read-first{len(attributes)}"
+    Path(f"{name}.ll").write_text(READ_FIRST.replace("ATTRIBUTES", attributes))
+    run(tool, "-O2", f"{name}.ll", "-o", f"{name}.o")
+    assert ("nothing_there" in run(llvm / "llvm-objdump", "-dr", f"{name}.o")) == asked
+
+
 WIDE_CALLEE = """
 define <8 x i32> @twist(<8 x i32> %v) {
   %r = shufflevector <8 x i32> %v, <8 x i32> poison, <8 x i32> <i32 7, i32 6, i32 5, i32 4, i32 3, i32 2, i32 1, i32 0>
@@ -458,6 +481,8 @@ jobs = {"library": (library,),
         "several results": (several,),
         "coldcc": (cold,),
         "a rotate by a number spread to every lane": (spread,),
+        "what was read through is not null": (read_first, "", False),
+        "what was read through may be null where that is said": (read_first, "null_pointer_is_valid", True),
         "tailcc between modules": (own_conventions, "tailcc"),
         "preserve_nonecc between modules": (own_conventions, "preserve_nonecc"),
         "refuses text that is no IR": (refused, "nonsense", "expected top-level entity"),

@@ -1089,7 +1089,14 @@ fn describe!(d: ref[Debug], code: ref[llvm::LLVMOpaqueValue], f: ref[LLVMOpaqueM
       bind { e = described(d, f, false); } {
         covers!(d, e, symbol, at, at + size);
         bind { var frame = dw::section(); } {
-          register!(borrow(frame), machine::FRAME-REGISTER);
+          # What the backend says is from the frame register is there without a frame record too, where
+          # calls leave the return address on the stack: from that and the word below it, which a
+          # record would be in (backend/locate.pass).
+          if(machine::RETURN-BYTES > 0, do {
+            dw::byte!(borrow(frame), dw::OP-call-frame-cfa);
+            dw::byte!(borrow(frame), dw::OP-lit0 + 2 * machine::RETURN-BYTES);
+            dw::byte!(borrow(frame), dw::OP-minus);
+          }, register!(borrow(frame), machine::FRAME-REGISTER));
           dw::expression!(address(d, tree), e, dw::AT-frame-base, borrow(frame), dw::NONE);
           dw::free-section!(borrow(frame));
         };

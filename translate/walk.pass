@@ -829,7 +829,10 @@ fn begin-function!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue], symbol: u
   to::begin(s.h, symbol);
   features::begin!(s, f);
   when(llvm::has-text?(f, "no-builtins")) { to::no-routines(s.h); };
-  when(llvm::text-of(f, "frame-pointer") == "all") { to::keep-frames(s.h); };
+  bind { record = llvm::text-of(f, "frame-pointer"); } {
+    when(record == "all") { to::keep-frames(s.h); };
+    when(empty?(record) or record == "none") { to::omit-record(s.h); };
+  };
   held::values-reset!(s);
   held::blocks-reset!(s);
   clear!(borrow(s.words));

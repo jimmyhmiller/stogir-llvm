@@ -106,6 +106,9 @@
   (set! (.needs-low (f h)) low) (set! (.needs-high (f h)) high) (set! (.no-lzcnt (f h)) no-lzcnt) (set! (.no-popcnt (f h)) no-popcnt)
   (set! (.no-updates (f h)) no-updates) (set! (.sse41 (f h)) sse41) (set! (.avx (f h)) avx) (set! (.avx2 (f h)) avx2)
   (set! (.bmi2 (f h)) bmi2))
+;;; No function of the module has anything at address 0 that it reads or writes.
+(defn nothing-at-zero [(h u64)] (-> void)
+  (when (>= (.level (u h)) 2) (a64/module-nothing-at-zero! (.module (u h)))))
 ;;; What rustc promised of a function's parameters: see a64/module-promises!.
 (defn promises [(h u64) (s u32) (sole u64) (unwritten u64) (lets-go u64) (forgets u64)] (-> void)
   (when (>= (.level (u h)) 2) (a64/module-promises! (.module (u h)) s sole unwritten lets-go forgets)))
@@ -493,6 +496,8 @@
   (and (< (cast i64 symbol) (len (.vis (u h)))) (!= (& (get (.vis (u h)) (cast i64 symbol)) (cast u8 objects/THREADS)) (: 0 u8))))
 ;;; Every function of the unit has a frame record, for who walks the stack by them.
 (defn keep-frames [(h u64)] (-> void) (set! (.keep-frame-pointer (a h)) true))
+;;; Nobody asks for a frame record of the function begun, as nobody does who says nothing of it.
+(defn omit-record [(h u64)] (-> void) (set! (.omits-record (f h)) true))
 ;;; The function begun may be what a library routine is made of.
 (defn no-routines [(h u64)] (-> void) (set! (.no-routines (f h)) true))
 ;;; The function just read, as text, if `SG_SHOW` is its name.

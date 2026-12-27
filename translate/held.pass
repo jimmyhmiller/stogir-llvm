@@ -92,6 +92,7 @@ record Attributes {
   minsize: u32 = llvm::attribute("minsize");
   nounwind: u32 = llvm::attribute("nounwind");
   noalias: u32 = llvm::attribute("noalias");
+  null-pointer-is-valid: u32 = llvm::attribute("null_pointer_is_valid");
   readonly: u32 = llvm::attribute("readonly");
   readnone: u32 = llvm::attribute("readnone");
   captures: u32 = llvm::attribute("captures");
