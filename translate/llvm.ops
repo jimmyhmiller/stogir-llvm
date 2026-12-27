@@ -221,6 +221,7 @@ op debugtrap "llvm.debugtrap" () : nothing
 op return-address "llvm.returnaddress" (level)
 op frame-address "llvm.frameaddress" (level)
 op donothing "llvm.donothing" () : nothing
+op clear-cache "llvm.clear_cache" (from, to) : nothing
 op arithmetic-fence "llvm.arithmetic.fence" (x) : x
 
 # AArch64's own, apart from its vectors (neon.translate).

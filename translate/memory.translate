@@ -16,6 +16,7 @@ given pattern-fill(to: word, x: value, n: value): nothing in stogir-llvm.memory
 given inline-bytes(to: word, x: word, n: value, fill: number, volatile: number): nothing in stogir-llvm.memory
 given last(n: node): test in stogir-llvm.memory
 given routine-of(n: node, which: number): nothing in stogir-llvm.calls
+given code-written(n: node): nothing in stogir-llvm.calls
 
 form atomic(how: number): test    => (how & 2) != 0
 form lacking(how: number): number => how >> 2
@@ -79,6 +80,7 @@ rule [o O in memcpy MEMCPYV, memmove MEMMOVEV, memset MEMSETV] : o(to, x, n, _) 
 rule memset-pattern(to, x, n, const v) when v == 0         => pattern-fill(to, x, n)
 rule prefetch(p, const write, const locality, const data) when data == 1 => PREFETCH(p, locality + 4 * write)
 rule prefetch(_, _, _, _)                                  => nothing
+rule clear-cache(_, _)                                     => code-written(node)
 
 # From the table of a trait's methods, with which trait's it is: that is for leaving out
 # methods nobody asks for, and is so wherever Rust says it.

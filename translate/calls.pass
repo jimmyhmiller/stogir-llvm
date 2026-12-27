@@ -321,6 +321,16 @@ fn routine3(s: ref[held::State], name: String, t: u32, x: held::Held, y: held::H
 fn spare(s: ref[held::State], bytes: i64) -> u32 = to::slot(s.h, bytes, 8);
 fn through1(s: ref[held::State], callee: u32, t: u32, x: held::Held) -> held::Held { call-to(s, held::NO-WORD, callee, t, 1, x, held::none(), held::none()); }
 
+# What was written from one address to another is run next. x86-64 sees that by itself,
+# if it is written by then; elsewhere the runtime has a routine for it.
+fn code-written(s: ref[held::State], n: ref[held::Node]) -> void {
+  if(target::x64?(), do { held::emit(s, cop::OP-ORDER, cop::T-VOID, held::NO-WORD, held::NO-WORD, held::NO-WORD, 0, 0); }, bind { var c = new-call(); } {
+    for k in range(0, 2) { plainly!(borrow(c), held::word(s, held::operand(s, n, k))); };
+    made!(s, borrow(c), routine(s, "__clear_cache"), held::NO-WORD, 0);
+    release!(borrow(c));
+  });
+}
+
 # memcpy, memmove or memset as a call like any other, which may be a branch.
 fn routine-of(s: ref[held::State], n: ref[held::Node], which: i64) -> void {
   bind { var c = new-call(); symbol = to::memory-routine(s.h, choose { which == 0 => cop::OP-MEMCPYV; which == 1 => cop::OP-MEMMOVEV; else => cop::OP-MEMSETV; }); } {
