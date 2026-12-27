@@ -541,6 +541,25 @@ int main() {
 """
 
 
+HELPERS = """
+#include <immintrin.h>
+static __m256i most(__m256i a, __m256i b) { return _mm256_max_epi32(_mm256_xor_si256(a, b), _mm256_slli_epi32(b, 3)); }
+template <int N> __m256i shared(__m256i a, __m256i b) { return _mm256_add_epi64(_mm256_srai_epi16(a, N), most(a, b)); }
+__attribute__((noinline)) static __m256i kept(__m256i a, __m256i b) { return _mm256_mul_epu32(a, most(b, a)); }
+void all(__m256i *x, int n) { for (int k = 1; k < n; k++) x[k] = kept(shared<2>(x[k], x[k - 1]), shared<5>(x[k - 1], x[k])); }
+"""
+
+
+def within_a_file(level):
+    """A function of wide vectors that is called in its own file is called as it is, by no function that LLVM makes."""
+    name = folder / f"helpers{level}"
+    Path(f"{name}.cpp").write_text(HELPERS)
+    run(clang + "++", "-O1", "-mavx2", "-Xclang", "-disable-llvm-passes", "-c", "-emit-llvm", f"{name}.cpp", "-o", f"{name}.bc")
+    run(tool, f"-O{level}", f"{name}.bc", "-o", f"{name}.o")
+    called = [x for x in run(f"{llvm}/llvm-nm", f"{name}.o").splitlines() if "stogir.call" in x]
+    assert not called, called
+
+
 def one_of_several(level, text, *flags):
     """What two files both have, of which the linker keeps one's: a function of wide vectors is two here, and a switch has
     a table of places in its function; and what makes a variable before the program begins. All that is one function's stays together."""
@@ -739,6 +758,8 @@ if not arm:
             jobs[f"one of several of a wide vector's -O{level} {' '.join(flags)}"] = (one_of_several, level, SHARED, "-mavx2", *flags)
             jobs[f"one of several called before the program -O{level} {' '.join(flags)}"] = (one_of_several, level, BEGUN, *flags)
             jobs[f"one of several with a table -O{level} {' '.join(flags)}"] = (one_of_several, level, TABLED, *flags)
+    for level in "0123":
+        jobs[f"wide vectors within a file -O{level}"] = (within_a_file, level)
     for level in ("0", "2"):
         jobs[f"unnamed arguments beside a wide vector, and Windows' -O{level}"] = (unnamed, level)
 for source in sorted(programs.glob("*.c*")):

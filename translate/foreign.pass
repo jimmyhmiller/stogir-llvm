@@ -101,9 +101,24 @@ const PIECE = 128;
 fn pieces(s: ref[held::State], t: ref[llvm::LLVMOpaqueType]) -> i64 =
   if(llvm::LLVMGetTypeKind(t) != llvm::LLVMVectorTypeKind, 1, let x = held::type-of-number(s, held::llvm-type(s, t)) in if(not(target::x64?()) or x.bytes * 8 <= PIECE, 1, x.bytes * 8 / PIECE));
 fn wide-type?(s: ref[held::State], t: ref[llvm::LLVMOpaqueType]) -> bool = pieces(s, t) > 1;
+# Whether call `i` is of `callee` as what that is. What is compiled here takes a wide vector from code
+# that is compiled here in pieces, as any other value of several words: only others have to have it whole.
+fn as-declared?(i: ref[llvm::LLVMOpaqueValue], callee: ref[llvm::LLVMOpaqueValue]) -> bool =
+  llvm::LLVMGetCalledFunctionType(i) == llvm::LLVMGlobalGetValueType(callee) and not(variadic-type?(llvm::LLVMGlobalGetValueType(callee)));
+fn within-module?(i: ref[llvm::LLVMOpaqueValue]) -> bool = let callee = llvm::LLVMGetCalledValue(i) in function?(callee) and body?(callee) and as-declared?(i, callee);
+# Whether nothing but such calls has to do with `f`: it needs no other way in.
+fn only-within?(f: ref[llvm::LLVMOpaqueValue]) -> bool {
+  bind { var u = llvm::LLVMGetFirstUse(f); var r = calls::local?(f); } {
+    while(r and not(llvm::no-use?(u))) {
+      bind { i = llvm::LLVMGetUser(u); } { set r = calls::call-of?(i, f) and as-declared?(i, f); };
+      set u = llvm::LLVMGetNextUse(u);
+    };
+    r;
+  };
+}
 # Only code that has such registers passes anything in them.
 fn wide-call?(s: ref[held::State], i: ref[llvm::LLVMOpaqueValue]) -> bool =
-  s.wide and (wide-type?(s, llvm::LLVMTypeOf(i)) or (any k in range(0, as[i64](llvm::LLVMGetNumArgOperands(i))) : wide-type?(s, llvm::LLVMTypeOf(llvm::LLVMGetOperand(i, as[u32](k))))));
+  s.wide and not(within-module?(i)) and (wide-type?(s, llvm::LLVMTypeOf(i)) or (any k in range(0, as[i64](llvm::LLVMGetNumArgOperands(i))) : wide-type?(s, llvm::LLVMTypeOf(llvm::LLVMGetOperand(i, as[u32](k))))));
 fn wide-function?(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue]) -> bool =
   target::x64?() and (wide-type?(s, llvm::LLVMGetReturnType(llvm::LLVMGlobalGetValueType(f))) or (any k in range(0, as[i64](llvm::LLVMCountParams(f))) : wide-type?(s, llvm::LLVMTypeOf(llvm::LLVMGetParam(f, as[u32](k))))));
 fn foreign-call?(s: ref[held::State], i: ref[llvm::LLVMOpaqueValue]) -> bool = foreign?(llvm::LLVMGetInstructionCallConv(i)) or wide-call?(s, i);
@@ -115,6 +130,7 @@ fn void?(t: ref[llvm::LLVMOpaqueType]) -> bool = llvm::LLVMGetTypeKind(t) == llv
 
 const CALLS = "stogir.call.";
 const REST = "stogir.rest.";
+const WHOLE = ".stogir.rest";
 
 fn beside(s: ref[held::State]) -> ref[llvm::LLVMOpaqueModule] {
   when(llvm::no-module?(s.bridges)) { set s.bridges = llvm::beside(s.module); };
@@ -230,7 +246,7 @@ const UNWINDS = typed[u64](2);      # tables for every instruction, as rustc ask
 fn begin!(s: ref[held::State]) -> void {
   bind { var f = llvm::LLVMGetFirstFunction(s.module); var all = list[ref[llvm::LLVMOpaqueValue]]; } {
     while(not(llvm::nothing?(f))) {
-      when(llvm::LLVMGetIntrinsicID(f) == typed[u32](0) and (foreign?(llvm::LLVMGetFunctionCallConv(f)) or keeps-more?(f) or wide-function?(s, f)) and llvm::LLVMIsDeclaration(f) == typed[i32](0) and llvm::LLVMGetLinkage(f) != llvm::LLVMAvailableExternallyLinkage) { push!(borrow(all), f); };
+      when(llvm::LLVMGetIntrinsicID(f) == typed[u32](0) and (foreign?(llvm::LLVMGetFunctionCallConv(f)) or keeps-more?(f) or (wide-function?(s, f) and not(only-within?(f)))) and llvm::LLVMIsDeclaration(f) == typed[i32](0) and llvm::LLVMGetLinkage(f) != llvm::LLVMAvailableExternallyLinkage) { push!(borrow(all), f); };
       set f = llvm::LLVMGetNextFunction(f);
     };
     for x in all { turn!(s, x); };
@@ -244,15 +260,15 @@ fn turn!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue]) -> void {
       held::fault!(s, "result that no coldcc function called from elsewhere can give", f);
     };
   };
-  bind { name = text::copied(llvm::name-text(f)); how = llvm::LLVMGetFunctionCallConv(f); linkage = llvm::LLVMGetLinkage(f); seen = llvm::LLVMGetVisibility(f); type = llvm::LLVMGlobalGetValueType(f); } {
-    bind { rest = text::numbered(REST, len(s.turned)); kept = llvm::kept-name(name); } {
+  bind { group = llvm::LLVMGetComdat(f); name = text::copied(llvm::name-text(f)); how = llvm::LLVMGetFunctionCallConv(f); linkage = llvm::LLVMGetLinkage(f); seen = llvm::LLVMGetVisibility(f); type = llvm::LLVMGlobalGetValueType(f); } {
+    bind { rest = if(shared?(f), text::joined(name, WHOLE, ""), text::numbered(REST, len(s.turned))); kept = llvm::kept-name(name); } {
       llvm::rename!(f, rest);
       bind { stands = llvm::LLVMAddFunction(s.module, kept, type); enters = llvm::LLVMAddFunction(beside(s), kept, type); within = llvm::LLVMAddFunction(beside(s), llvm::kept-name(rest), between(s, type)); } {
         llvm::LLVMSetFunctionCallConv(stands, how);
-        bind { direct = keeps-more?(f) and not(wide-function?(s, f)) and stays?(s, f); } {
+        bind { shared = shared?(f); } { bind { direct = (keeps-more?(f) or wide-function?(s, f)) and not(foreign?(how)) and (shared or stays?(s, f)); } {
           llvm::LLVMReplaceAllUsesWith(f, stands);
           when(direct) { call-directly!(stands, f); };
-        };
+        }; };
         llvm::LLVMSetVisibility(within, llvm::LLVMHiddenVisibility);
         llvm::LLVMSetFunctionCallConv(enters, how);
         enter!(s, f, enters, within, type, between(s, type));
@@ -261,14 +277,18 @@ fn turn!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue]) -> void {
         # The linker keeps one file's of what several have, and there both have to be, or neither.
         llvm::same-group!(beside(s), enters, s.module, f);
         llvm::LLVMSetFunctionCallConv(f, CONVENTION-C);
-        llvm::LLVMSetLinkage(f, llvm::LLVMInternalLinkage);
+        # Of a body that every file has the linker keeps one too, by itself: a file of another
+        # compiler has only what has the name.
+        if(shared?(f), do { llvm::LLVMSetVisibility(f, llvm::LLVMHiddenVisibility); llvm::own-group!(s.module, f); }, llvm::LLVMSetLinkage(f, llvm::LLVMInternalLinkage));
         # The other module is the only one to call it, perhaps.
         held::facts-known-set!(s, llvm::address-of(f), typed[u32](1));
-        push!(borrow(s.turned), make held::Turned { of = f; stands = stands; how = how; linkage = linkage; seen = seen; });
+        push!(borrow(s.turned), make held::Turned { of = f; stands = stands; how = how; linkage = linkage; seen = seen; group = group; });
       };
     };
   };
 }
+# Whether each file that calls it has it, and the same.
+fn shared?(f: ref[llvm::LLVMOpaqueValue]) -> bool = let l = llvm::LLVMGetLinkage(f) in l == llvm::LLVMLinkOnceODRLinkage or l == llvm::LLVMWeakODRLinkage;
 # Whether what is called by its name is this function, whatever else is linked.
 fn stays?(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue]) -> bool = let l = llvm::LLVMGetLinkage(f) in
   calls::local?(f) or (l == llvm::LLVMExternalLinkage and (not(s.shared) or llvm::LLVMGetVisibility(f) != llvm::LLVMDefaultVisibility));
@@ -279,7 +299,7 @@ fn call-directly!(stands: ref[llvm::LLVMOpaqueValue], f: ref[llvm::LLVMOpaqueVal
     while(not(llvm::no-use?(u))) {
       bind { i = llvm::LLVMGetUser(u); } {
         set u = llvm::LLVMGetNextUse(u);
-        when(calls::call-of?(i, stands)) { llvm::LLVMSetOperand(i, as[u32](llvm::LLVMGetNumOperands(i) - typed[i32](1)), f); };
+        when(calls::call-of?(i, stands) and as-declared?(i, stands)) { llvm::LLVMSetOperand(i, as[u32](llvm::LLVMGetNumOperands(i) - typed[i32](1)), f); };
       };
     };
   };
@@ -406,6 +426,7 @@ fn end!(s: ref[held::State]) -> void {
       llvm::LLVMSetFunctionCallConv(x.of, x.how);
       llvm::LLVMSetLinkage(x.of, x.linkage);
       llvm::LLVMSetVisibility(x.of, x.seen);
+      llvm::LLVMSetComdat(x.of, x.group);
       text::forget(name);
     };
   };

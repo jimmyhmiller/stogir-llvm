@@ -380,5 +380,11 @@
     (let [group (LLVMGetOrInsertComdat m (group-name of g))]
       (LLVMSetComdatSelectionKind group (LLVMGetComdatSelectionKind (LLVMGetComdat g)))
       (LLVMSetComdat f group))))
+;;; `f` in a group that has its name, of which the linker keeps one, if it was in any.
+(defn own-group! [(m (ptr LLVMOpaqueModule)) (f (ptr LLVMOpaqueValue))] (-> void)
+  (when (grouped? f)
+    (let [group (LLVMGetOrInsertComdat m (kept-name (name-text f)))]
+      (LLVMSetComdatSelectionKind group LLVMAnyComdatSelectionKind)
+      (LLVMSetComdat f group))))
 (defn hex-digit [(c u8)] (-> i64)
   (cast i64 (if (<= c #\9) (- c #\0) (+ (- (| c (: 32 u8)) #\a) (: 10 u8)))))

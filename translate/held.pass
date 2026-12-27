@@ -145,7 +145,7 @@ record Aside { name: String; body: String; declaration: String; }
 construct Aside as aside(name: String, body: String, declaration: String);
 # A function that was of another convention, what stands for it, and what it was.
 record Wrapped { function: ref[llvm::LLVMOpaqueValue]; symbol: u32; name: String; }
-record Turned { of: ref[llvm::LLVMOpaqueValue]; stands: ref[llvm::LLVMOpaqueValue]; how: u32; linkage: i32; seen: i32; }
+record Turned { of: ref[llvm::LLVMOpaqueValue]; stands: ref[llvm::LLVMOpaqueValue]; how: u32; linkage: i32; seen: i32; group: ref[llvm::LLVMComdat]; }
 # What it has in other sections (beside.pass) is in `whole`, and then bytes from
 # `here` on say where the code is.
 record Assembled { source: String; features: String; bytes: list[u8]; fixes: list[CodeFix]; whole: object::Object = object::object(); here: i64 = 0 - 1; }
