@@ -110,6 +110,8 @@ fn value(s: ref[held::State], c: ref[llvm::LLVMOpaqueValue]) -> held::Held = let
   k == held::K-RECORD or k == held::K-ARRAY => fields(s, c, t);
   blank?(c) => held::number-value(s, t, 0);
   k != held::K-POINTER and computed?(c, llvm::LLVMBitCast) => held::apply1(s, ops::BITCAST, t, value(s, part(c, 0)), 0);
+  computed?(c, llvm::LLVMExtractElement) => held::apply2(s, ops::EXTRACTELEMENT, t, value(s, part(c, 0)), value(s, part(c, 1)), 0);
+  computed?(c, llvm::LLVMInsertElement) => held::apply3(s, ops::INSERTELEMENT, t, value(s, part(c, 0)), value(s, part(c, 1)), value(s, part(c, 2)), 0);
   k == held::K-VECTOR and llvm::LLVMGetValueKind(c) == llvm::LLVMConstantExprValueKind => missing(s, c, t);
   k == held::K-VECTOR => lanes(s, c, t);
   k == held::K-POINTER => from-place(s, c, t, place-of(s, c));

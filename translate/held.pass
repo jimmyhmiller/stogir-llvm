@@ -693,6 +693,7 @@ fn optimized(s: ref[State]) -> bool = s.level >= 2;
 fn translated(s: ref[State], n: ref[Node]) -> Held { rules::translate(s, n); }
 fn apply1(s: ref[State], op: i64, t: u32, a: Held, imm: i64) -> Held { bind { var n = make-node(s, op, t, 1, a, none(), none(), none(), imm, 0); } { rules::translate(s, borrow(n)); }; }
 fn apply2(s: ref[State], op: i64, t: u32, a: Held, b: Held, imm: i64) -> Held { bind { var n = make-node(s, op, t, 2, a, b, none(), none(), imm, 0); } { rules::translate(s, borrow(n)); }; }
+fn apply3(s: ref[State], op: i64, t: u32, a: Held, b: Held, c: Held, imm: i64) -> Held { bind { var n = make-node(s, op, t, 3, a, b, c, none(), imm, 0); } { rules::translate(s, borrow(n)); }; }
 
 # ---------------------------------------------------------------- vectors in pieces
 

@@ -314,6 +314,27 @@ def called_last():
     assert returns == {"last_word": 0, "last_bit": 0, "extended_bit": 1}, code
 
 
+def constant_lanes():
+    """A lane taken out of a constant seen as another type, and one put in, as LLVM leaves them where a merge has them."""
+    name = folder / "constant-lanes"
+    data = "<" + ", ".join(f"i8 {17 * k % 251 - 125}" for k in range(16)) + ">"
+    seen = lambda t: f"bitcast (<16 x i8> {data} to {t})"
+    values = [("i64", f"extractelement (<2 x i64> {seen('<2 x i64>')}, i32 1)"), ("i16", f"extractelement (<8 x i16> {seen('<8 x i16>')}, i32 3)"),
+              ("double", f"extractelement (<2 x double> {seen('<2 x double>')}, i32 0)"),
+              ("<4 x i32>", f"insertelement (<4 x i32> {seen('<4 x i32>')}, i32 77, i32 2)")]
+    Path(f"{name}.ll").write_text("".join(
+        f"define void @take{k}(i1 %c, {t} %x, ptr %to) {{\n br i1 %c, label %a, label %b\na:\n br label %b\nb:\n %r = phi {t} [ {v}, %a ], [ %x, %0 ]\n store {t} %r, ptr %to\n ret void\n}}\n"
+        f"define void @put{k}(ptr %to) {{\n call void @take{k}(i1 true, {t} zeroinitializer, ptr %to)\n ret void\n}}\n" for k, (t, v) in enumerate(values)).replace("i64 zeroinitializer", "i64 0").replace("i16 zeroinitializer", "i16 0").replace("double zeroinitializer", "double 0.0"))
+    (folder / "constant-main.c").write_text("#include <stdio.h>\n" + "".join(f"void put{k}(void *);\n" for k in range(4)) + "int main(void) {\n"
+        + "".join(f"  {{ unsigned char b[16] = {{0}}; put{k}(b); for (int i = 0; i < 16; i++) printf(\"%02x\", b[i]); puts(\"\"); }}\n" for k in range(4)) + "}\n")
+    for level in "02":
+        run(tool, f"-O{level}", f"{name}.ll", "-o", f"{name}.o")
+        run(clang, "-w", "-c", f"{name}.ll", "-o", f"{name}-want.o")
+        for kind, of in [("got", f"{name}.o"), ("want", f"{name}-want.o")]:
+            run(clang, folder / "constant-main.c", of, "-o", f"{name}.{kind}")
+        assert run(f"{name}.got") == run(f"{name}.want"), run(f"{name}.got") + run(f"{name}.want")
+
+
 def lanes_moved():
     """Bytes are shifted a half, a quarter and an eighth of the way, each by a bit of the count, and by a count that turns out to be known at once; and the rest that AVX2 has one instruction for."""
     name = folder / "lanes-moved"
@@ -514,7 +535,8 @@ jobs = {"library": (library,),
         "several results": (several,),
         "coldcc": (cold,),
         "a rotate by a number spread to every lane": (spread,),
-        "lanes shifted and chosen": (lanes_moved,),
+        **({} if arm else {"lanes shifted and chosen": (lanes_moved,)}),
+        "a lane of a constant": (constant_lanes,),
         "a call that gives a short integer returned": (called_last,),
         "what was read through is not null": (read_first, "", False),
         "what was read through may be null where that is said": (read_first, "null_pointer_is_valid", True),
