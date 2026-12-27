@@ -1,0 +1,92 @@
+# Which promises of a module are believed: that a sum does not wrap, that a division leaves nothing over.
+#
+# What an instruction promises of its result is believed wherever that is looked at, and each place that does may
+# make its own of a promise that was not kept. That is nobody's concern as long as nobody may look at it; but what
+# `freeze` made a number of has to be the same one for all. So where a module has one, a promise is believed only if
+# what comes of the result surely does not get there: it is followed through all that is made of it, and through the
+# function's own places in memory, to where it ends, which is where a way is chosen by it or it is an address. One
+# that is given away, to memory others see, to a call or to who called, is not followed, and not believed.
+
+library
+
+use "stogir-llvm.llvm" as llvm;
+
+# So many values are followed, and no more.
+const FOLLOWED = 64;
+
+fn code-of(i: ref[llvm::LLVMOpaqueValue]) -> i32 = llvm::LLVMGetInstructionOpcode(i);
+
+fn may-freeze?(v: ref[llvm::LLVMOpaqueValue]) -> bool {
+  bind { var all = list[ref[llvm::LLVMOpaqueValue]]; var k = 0; var r = false; } {
+    push!(borrow(all), v);
+    while(not(r) and k < len(all)) {
+      set r = lets-out?(all[k], borrow(all)) or len(all) > FOLLOWED;
+      set k = k + 1;
+    };
+    free!(borrow(all));
+    r;
+  };
+}
+
+# Whether `v` goes where it is not followed; what is made of it is put with `all`.
+fn lets-out?(v: ref[llvm::LLVMOpaqueValue], all: mut[list[ref[llvm::LLVMOpaqueValue]]]) -> bool {
+  bind { var u = llvm::LLVMGetFirstUse(v); var r = false; } {
+    while(not(r) and not(llvm::no-use?(u))) {
+      bind { i = llvm::LLVMGetUser(u); } {
+        set r = llvm::LLVMGetValueKind(i) != llvm::LLVMInstructionValueKind or bind { code = code-of(i); } {
+          choose {
+            code == llvm::LLVMCondBr or code == llvm::LLVMSwitch or code == llvm::LLVMLoad => false;
+            code == llvm::LLVMStore => llvm::LLVMGetOperand(i, typed[u32](0)) == v and lent?(llvm::LLVMGetOperand(i, typed[u32](1)), borrow(all));
+            made?(code) => do { follow!(i, borrow(all)); false; };
+            else => true;
+          };
+        };
+      };
+      set u = llvm::LLVMGetNextUse(u);
+    };
+    r;
+  };
+}
+# What is nothing but made of what it is given.
+fn made?(code: i32) -> bool =
+  code == llvm::LLVMAdd or code == llvm::LLVMSub or code == llvm::LLVMMul or code == llvm::LLVMSDiv or code == llvm::LLVMUDiv
+  or code == llvm::LLVMSRem or code == llvm::LLVMURem or code == llvm::LLVMShl or code == llvm::LLVMLShr or code == llvm::LLVMAShr
+  or code == llvm::LLVMAnd or code == llvm::LLVMOr or code == llvm::LLVMXor or code == llvm::LLVMICmp or code == llvm::LLVMSelect
+  or code == llvm::LLVMPHI or code == llvm::LLVMGetElementPtr or code == llvm::LLVMTrunc or code == llvm::LLVMZExt or code == llvm::LLVMSExt
+  or code == llvm::LLVMPtrToInt or code == llvm::LLVMIntToPtr or code == llvm::LLVMBitCast;
+fn follow!(i: ref[llvm::LLVMOpaqueValue], all: mut[list[ref[llvm::LLVMOpaqueValue]]]) -> void {
+  bind { var there = false; } {
+    for a in all { when(a == i) { set there = true; }; };
+    unless(there) { push!(borrow(all), i); };
+  };
+}
+
+# Whether what is stored at `p` may be read by who is not known; if not, what is read of the place is put with `all`.
+fn lent?(p: ref[llvm::LLVMOpaqueValue], all: mut[list[ref[llvm::LLVMOpaqueValue]]]) -> bool {
+  bind { place = place-of(p); } {
+    llvm::LLVMGetValueKind(place) != llvm::LLVMInstructionValueKind or code-of(place) != llvm::LLVMAlloca or seen?(place, borrow(all));
+  };
+}
+fn place-of(p: ref[llvm::LLVMOpaqueValue]) -> ref[llvm::LLVMOpaqueValue] =
+  if(llvm::LLVMGetValueKind(p) == llvm::LLVMInstructionValueKind and code-of(p) == llvm::LLVMGetElementPtr, place-of(llvm::LLVMGetOperand(p, typed[u32](0))), p);
+fn seen?(p: ref[llvm::LLVMOpaqueValue], all: mut[list[ref[llvm::LLVMOpaqueValue]]]) -> bool {
+  bind { var u = llvm::LLVMGetFirstUse(p); var r = false; } {
+    while(not(r) and not(llvm::no-use?(u))) {
+      bind { i = llvm::LLVMGetUser(u); } {
+        set r = llvm::LLVMGetValueKind(i) != llvm::LLVMInstructionValueKind or bind { code = code-of(i); } {
+          choose {
+            code == llvm::LLVMLoad => do { follow!(i, borrow(all)); false; };
+            code == llvm::LLVMStore => llvm::LLVMGetOperand(i, typed[u32](0)) == p;
+            code == llvm::LLVMGetElementPtr => seen?(i, borrow(all));
+            code == llvm::LLVMCall => bind { f = llvm::LLVMGetCalledValue(i); } {
+              not(llvm::LLVMGetValueKind(f) == llvm::LLVMFunctionValueKind and (llvm::starts?(llvm::name-text(f), "llvm.lifetime.") or llvm::starts?(llvm::name-text(f), "llvm.memset.")));
+            };
+            else => true;
+          };
+        };
+      };
+      set u = llvm::LLVMGetNextUse(u);
+    };
+    r;
+  };
+}

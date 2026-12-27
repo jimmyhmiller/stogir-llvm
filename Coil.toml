@@ -48,6 +48,7 @@ llvm = { flags-command = "llvm-config --ldflags --libs --system-libs" }
 "stogir-llvm.dwarf" = "translate/dwarf.pass"
 "stogir-llvm.listing" = "translate/listing.pass"
 "stogir-llvm.places" = "translate/places.pass"
+"stogir-llvm.promises" = "translate/promises.pass"
 "stogir-llvm.unwind" = "translate/unwind.pass"
 "stogir-llvm.objects" = "translate/objects.pass"
 "stogir-llvm.elf" = "translate/elf.pass"

@@ -301,6 +301,83 @@ def read_first(attributes, asked):
     assert ("nothing_there" in run(llvm / "llvm-objdump", "-dr", f"{name}.o")) == asked
 
 
+FROZEN = """
+@kept = internal global i32 0
+define internal i32 @next(i32 %a) alwaysinline {
+  %s = add nsw i32 %a, 1
+  ret i32 %s
+}
+define i32 @straight(i32 %a) noinline {
+  %s = add nsw i32 %a, 1
+  %z = freeze i32 %s
+  %c = icmp sgt i32 %z, %a
+  %d = icmp slt i32 %z, 0
+  WHICH
+}
+define i32 @local(i32 %a) noinline {
+  %p = alloca i32
+  %s = add nsw i32 %a, 1
+  store i32 %s, ptr %p
+  %t = load i32, ptr %p
+  %z = freeze i32 %t
+  %c = icmp sgt i32 %z, %a
+  %d = icmp slt i32 %z, 0
+  WHICH
+}
+define i32 @called(i32 %a) noinline {
+  %s = call i32 @next(i32 %a)
+  %z = freeze i32 %s
+  %c = icmp sgt i32 %z, %a
+  %d = icmp slt i32 %z, 0
+  WHICH
+}
+define i32 @stored(i32 %a) noinline {
+  %s = add nsw i32 %a, 1
+  store i32 %s, ptr @kept
+  %t = load i32, ptr @kept
+  %z = freeze i32 %t
+  %c = icmp sgt i32 %z, %a
+  %d = icmp slt i32 %z, 0
+  WHICH
+}
+define i1 @room(ptr %p, ptr %q, i32 %n) noinline {
+  %l = alloca i32
+  %a = ptrtoint ptr %p to i64
+  %b = ptrtoint ptr %q to i64
+  %d = sub i64 %a, %b
+  %e = sdiv exact i64 %d, 8
+  %t = trunc i64 %e to i32
+  store i32 %t, ptr %l
+  %u = load i32, ptr %l
+  %v = add i32 %u, %n
+  %c = icmp ugt i32 %v, 100
+  br i1 %c, label %yes, label %no
+yes:
+  ret i1 true
+no:
+  ret i1 false
+}
+""".replace("WHICH", "%x = zext i1 %c to i32\n  %y = select i1 %d, i32 2, i32 0\n  %r = or i32 %x, %y\n  ret i32 %r")
+
+
+def frozen():
+    """What is made a number of a sum that wraps, though it was said not to, is the same one for all: above what it is made of or
+    below zero, never both; and a division said to leave nothing over is a shift, where what comes of it is made no number of."""
+    name = folder / "frozen"
+    Path(f"{name}.ll").write_text(FROZEN)
+    (folder / "frozen-main.c").write_text("#include <limits.h>\n#include <stdio.h>\n" + "".join(f"int {f}(int);\n" for f in ("straight", "local", "called", "stored"))
+        + "_Bool room(long *, long *, int);\nint main(void) {\n  static long a[200];\n"
+        + "  int x[] = {5, -5, INT_MAX};\n  for (int k = 0; k < 3; k++) printf(\"%d %d %d %d\\n\", straight(x[k]), local(x[k]), called(x[k]), stored(x[k]));\n"
+        + '  printf("%d %d %d\\n", room(a + 60, a, 40), room(a + 60, a, 41), room(a, a + 1, 0));\n}\n')
+    for level in "023":
+        run(tool, f"-O{level}", f"{name}.ll", "-o", f"{name}.o")
+        run(clang, folder / "frozen-main.c", f"{name}.o", "-o", name)
+        assert run(name) == "1 1 1 1\n3 3 3 3\n2 2 2 2\n0 1 1\n", run(name)
+    code = run(llvm / "llvm-objdump", "-d", "--no-show-raw-insn", f"{name}.o")
+    division = re.search(r"<_?room>:\n(.*?)(?=\n\n|\Z)", code, re.S)[1]
+    assert not re.search(r"0x3f|0x3d|#63|#61|#0x7|csel|cinc", division), division
+
+
 def called_last():
     """What is above a short integer that is returned is nobody's concern, so a call that gives it is the last thing done; but not if it is to be extended."""
     name = folder / "called-last"
@@ -552,6 +629,7 @@ jobs = {"library": (library,),
         "a lane of a constant": (constant_lanes,),
         **{f"put in the place of its calls -O{level}": (in_place, level) for level in "01"},
         "a call that gives a short integer returned": (called_last,),
+        "what is promised of what is made a number of": (frozen,),
         "what was read through is not null": (read_first, "", False),
         "what was read through may be null where that is said": (read_first, "null_pointer_is_valid", True),
         "tailcc between modules": (own_conventions, "tailcc"),
