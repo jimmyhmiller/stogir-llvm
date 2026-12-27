@@ -183,6 +183,7 @@ rule sqrt(x) when whole-real                          => SIMD1(x, reals-of(width
 rule fneg(x) when whole-real                          => VXOR(x, tops(width))
 rule fabs(x) when whole-real                          => VANDNOT(tops(width), x)
 rule copysign(x, y) when whole-real                   => bitwise(tops(width), y, x)
+rule [o in fma, fmuladd] : o(x, y, z) when whole-real and not lacks("fma") => SIMD-ON2(z, x, y, 0x5B8 | (if width == 64 then 0x200000 else 0))
 rule fmuladd(x, y, z) when whole-real                 => fadd(fmul(x, y), z)
 # The machine gives its second operand if either is no number: that is `x`, for
 # which there is `y` if it is the one that is none.

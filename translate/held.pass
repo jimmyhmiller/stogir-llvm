@@ -723,7 +723,12 @@ fn by-registers(s: ref[State], n: ref[Node]) -> Held {
 fn piece-node(s: ref[State], n: ref[Node], which: i64) -> Held {
   bind { var m = make-node(s, n.op, if(vector(s, n.type), with-lanes(s, n.type, lanes(s, n.type) / 2), n.type), n.count,
                            piece-operand(s, n, 0, which), piece-operand(s, n, 1, which), piece-operand(s, n, 2, which), piece-operand(s, n, 3, which), n.imm, n.imm2); } {
-    rules::translate(s, borrow(m));
+    # A node has room for four operands: any more are beside it.
+    bind { var rest = list[Held]; } {
+      for k in range(4, n.count) { push!(borrow(rest), piece-operand(s, n, k, which)); };
+      when(len(rest) > 0) { set m.more = element(borrow(rest), 0); };
+      bind { x = rules::translate(s, borrow(m)); } { free!(borrow(rest)); x; };
+    };
   };
 }
 fn piece-operand(s: ref[State], n: ref[Node], k: i64, which: i64) -> Held =

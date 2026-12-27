@@ -320,6 +320,43 @@ op pext "llvm.pext llvm.x86.bmi.pext.32 llvm.x86.bmi.pext.64" (x, y)
 op tbm-bextri "llvm.x86.tbm.bextri.u32 llvm.x86.tbm.bextri.u64" (x, n)
 op [sse42-crc32-32-8, sse42-crc32-32-16, sse42-crc32-32-32, sse42-crc32-64-64] "llvm.x86.*" (crc, x)
 # Of vectors, the same to each 128 bits.
+# By a number in no register for vectors.
+op shl-by "llvm.x86.sse2.pslli.w llvm.x86.sse2.pslli.d llvm.x86.sse2.pslli.q llvm.x86.avx2.pslli.w llvm.x86.avx2.pslli.d llvm.x86.avx2.pslli.q llvm.x86.avx512.pslli.w.512 llvm.x86.avx512.pslli.d.512 llvm.x86.avx512.pslli.q.512" (x, n) piecewise
+op lshr-by "llvm.x86.sse2.psrli.w llvm.x86.sse2.psrli.d llvm.x86.sse2.psrli.q llvm.x86.avx2.psrli.w llvm.x86.avx2.psrli.d llvm.x86.avx2.psrli.q llvm.x86.avx512.psrli.w.512 llvm.x86.avx512.psrli.d.512 llvm.x86.avx512.psrli.q.512" (x, n) piecewise
+op ashr-by "llvm.x86.sse2.psrai.w llvm.x86.sse2.psrai.d llvm.x86.avx2.psrai.w llvm.x86.avx2.psrai.d llvm.x86.avx512.psrai.w.512 llvm.x86.avx512.psrai.d.512" (x, n) piecewise
+# By as much as the same lane of the other says, and every bit goes if that is too much.
+op shl-lanes "llvm.x86.avx2.psllv.d llvm.x86.avx2.psllv.d.256 llvm.x86.avx2.psllv.q llvm.x86.avx2.psllv.q.256 llvm.x86.avx512.psllv.d.512 llvm.x86.avx512.psllv.q.512" (x, n) piecewise
+op lshr-lanes "llvm.x86.avx2.psrlv.d llvm.x86.avx2.psrlv.d.256 llvm.x86.avx2.psrlv.q llvm.x86.avx2.psrlv.q.256 llvm.x86.avx512.psrlv.d.512 llvm.x86.avx512.psrlv.q.512" (x, n) piecewise
+op ashr-lanes "llvm.x86.avx2.psrav.d llvm.x86.avx2.psrav.d.256 llvm.x86.avx512.psrav.d.512" (x, n) piecewise
+op packsswb "llvm.x86.sse2.packsswb.128 llvm.x86.avx2.packsswb llvm.x86.avx512.packsswb.512" (x, y) piecewise
+op packssdw "llvm.x86.sse2.packssdw.128 llvm.x86.avx2.packssdw llvm.x86.avx512.packssdw.512" (x, y) piecewise
+op packuswb "llvm.x86.sse2.packuswb.128 llvm.x86.avx2.packuswb llvm.x86.avx512.packuswb.512" (x, y) piecewise
+op packusdw "llvm.x86.sse41.packusdw llvm.x86.avx2.packusdw llvm.x86.avx512.packusdw.512" (x, y) piecewise
+op pavgb "llvm.x86.sse2.pavg.b llvm.x86.avx2.pavg.b llvm.x86.avx512.pavg.b.512" (x, y) piecewise
+op pavgw "llvm.x86.sse2.pavg.w llvm.x86.avx2.pavg.w llvm.x86.avx512.pavg.w.512" (x, y) piecewise
+op pmulhw "llvm.x86.sse2.pmulh.w llvm.x86.avx2.pmulh.w llvm.x86.avx512.pmulh.w.512" (x, y) piecewise
+op pmulhuw "llvm.x86.sse2.pmulhu.w llvm.x86.avx2.pmulhu.w llvm.x86.avx512.pmulhu.w.512" (x, y) piecewise
+op phaddw "llvm.x86.ssse3.phadd.w.128 llvm.x86.avx2.phadd.w" (x, y) piecewise
+op phaddd "llvm.x86.ssse3.phadd.d.128 llvm.x86.avx2.phadd.d" (x, y) piecewise
+op phaddsw "llvm.x86.ssse3.phadd.sw.128 llvm.x86.avx2.phadd.sw" (x, y) piecewise
+op phsubw "llvm.x86.ssse3.phsub.w.128 llvm.x86.avx2.phsub.w" (x, y) piecewise
+op phsubd "llvm.x86.ssse3.phsub.d.128 llvm.x86.avx2.phsub.d" (x, y) piecewise
+op phsubsw "llvm.x86.ssse3.phsub.sw.128 llvm.x86.avx2.phsub.sw" (x, y) piecewise
+op x86-hadd "llvm.x86.sse3.hadd.ps llvm.x86.sse3.hadd.pd llvm.x86.avx.hadd.ps.256 llvm.x86.avx.hadd.pd.256" (x, y) piecewise
+op x86-hsub "llvm.x86.sse3.hsub.ps llvm.x86.sse3.hsub.pd llvm.x86.avx.hsub.ps.256 llvm.x86.avx.hsub.pd.256" (x, y) piecewise
+op x86-addsub "llvm.x86.sse3.addsub.ps llvm.x86.sse3.addsub.pd llvm.x86.avx.addsub.ps.256 llvm.x86.avx.addsub.pd.256" (x, y) piecewise
+op vfmaddsub "llvm.x86.fma.vfmaddsub.ps llvm.x86.fma.vfmaddsub.ps.256 llvm.x86.fma.vfmaddsub.pd llvm.x86.fma.vfmaddsub.pd.256" (x, y, z) piecewise
+op cvtpd2ps "llvm.x86.sse2.cvtpd2ps" (x)
+op cvtpd2ps-256 "llvm.x86.avx.cvt.pd2.ps.256" (x)
+op blendv "llvm.x86.sse41.pblendvb llvm.x86.sse41.blendvps llvm.x86.sse41.blendvpd llvm.x86.avx2.pblendvb llvm.x86.avx.blendv.ps.256 llvm.x86.avx.blendv.pd.256" (x, y, at) piecewise
+op movmsk "llvm.x86.sse2.pmovmskb.128 llvm.x86.sse.movmsk.ps llvm.x86.sse2.movmsk.pd llvm.x86.avx2.pmovmskb llvm.x86.avx.movmsk.ps.256 llvm.x86.avx.movmsk.pd.256" (x)
+op ptestz "llvm.x86.sse41.ptestz llvm.x86.avx.ptestz.256" (x, y)
+op ptestc "llvm.x86.sse41.ptestc llvm.x86.avx.ptestc.256" (x, y)
+op lanes-at "llvm.x86.avx2.permd llvm.x86.avx2.permps" (x, at)
+op vmaskload "llvm.x86.avx.maskload.ps llvm.x86.avx.maskload.ps.256 llvm.x86.avx.maskload.pd llvm.x86.avx.maskload.pd.256 llvm.x86.avx2.maskload.d llvm.x86.avx2.maskload.d.256 llvm.x86.avx2.maskload.q llvm.x86.avx2.maskload.q.256" (p, mask)
+op vmaskstore "llvm.x86.avx.maskstore.ps llvm.x86.avx.maskstore.ps.256 llvm.x86.avx.maskstore.pd llvm.x86.avx.maskstore.pd.256 llvm.x86.avx2.maskstore.d llvm.x86.avx2.maskstore.d.256 llvm.x86.avx2.maskstore.q llvm.x86.avx2.maskstore.q.256" (p, mask, x) : nothing
+op vgather "llvm.x86.avx2.gather.d.ps llvm.x86.avx2.gather.d.ps.256 llvm.x86.avx2.gather.d.d llvm.x86.avx2.gather.d.d.256 llvm.x86.avx2.gather.q.pd llvm.x86.avx2.gather.q.pd.256 llvm.x86.avx2.gather.q.q llvm.x86.avx2.gather.q.q.256" (x, p, at, mask, scale) piecewise
+op pternlog "llvm.x86.avx512.pternlog.d.128 llvm.x86.avx512.pternlog.d.256 llvm.x86.avx512.pternlog.d.512 llvm.x86.avx512.pternlog.q.128 llvm.x86.avx512.pternlog.q.256 llvm.x86.avx512.pternlog.q.512" (x, y, z, which) piecewise
 op x86-lddqu "llvm.x86.sse3.ldu.dq llvm.x86.avx.ldu.dq.256" (p)
 op rcpps "llvm.x86.sse.rcp.ps llvm.x86.avx.rcp.ps.256" (x) piecewise
 op rsqrtps "llvm.x86.sse.rsqrt.ps llvm.x86.avx.rsqrt.ps.256" (x) piecewise
@@ -346,8 +383,8 @@ op cvtps2dq "llvm.x86.sse2.cvtps2dq llvm.x86.avx.cvt.ps2dq.256" (x) piecewise
 op cvttps2dq "llvm.x86.sse2.cvttps2dq llvm.x86.avx.cvtt.ps2dq.256" (x) piecewise
 op cvtpd2dq "llvm.x86.sse2.cvtpd2dq llvm.x86.avx.cvt.pd2dq.256" (x) piecewise
 op cvttpd2dq "llvm.x86.sse2.cvttpd2dq llvm.x86.avx.cvtt.pd2dq.256" (x) piecewise
-op pmaddwd "llvm.x86.sse2.pmadd.wd llvm.x86.avx2.pmadd.wd" (x, y) piecewise
-op psadbw "llvm.x86.sse2.psad.bw llvm.x86.avx2.psad.bw" (x, y) piecewise
+op pmaddwd "llvm.x86.sse2.pmadd.wd llvm.x86.avx2.pmadd.wd llvm.x86.avx512.pmaddw.d.512" (x, y) piecewise
+op psadbw "llvm.x86.sse2.psad.bw llvm.x86.avx2.psad.bw llvm.x86.avx512.psad.bw.512" (x, y) piecewise
 op psllw "llvm.x86.sse2.psll.w llvm.x86.avx2.psll.w" (x, n) piecewise
 op pslld "llvm.x86.sse2.psll.d llvm.x86.avx2.psll.d" (x, n) piecewise
 op psllq "llvm.x86.sse2.psll.q llvm.x86.avx2.psll.q" (x, n) piecewise
@@ -357,9 +394,9 @@ op psrlw "llvm.x86.sse2.psrl.w llvm.x86.avx2.psrl.w" (x, n) piecewise
 op psrld "llvm.x86.sse2.psrl.d llvm.x86.avx2.psrl.d" (x, n) piecewise
 op psrlq "llvm.x86.sse2.psrl.q llvm.x86.avx2.psrl.q" (x, n) piecewise
 op maskmovdqu "llvm.x86.sse2.maskmov.dqu" (x, mask, p) : nothing
-op pshufb "llvm.x86.ssse3.pshuf.b.128 llvm.x86.avx2.pshuf.b" (x, at) piecewise
-op pmaddubsw "llvm.x86.ssse3.pmadd.ub.sw.128 llvm.x86.avx2.pmadd.ub.sw" (x, y) piecewise
-op pmulhrsw "llvm.x86.ssse3.pmul.hr.sw.128 llvm.x86.avx2.pmul.hr.sw" (x, y) piecewise
+op pshufb "llvm.x86.ssse3.pshuf.b.128 llvm.x86.avx2.pshuf.b llvm.x86.avx512.pshuf.b.512" (x, at) piecewise
+op pmaddubsw "llvm.x86.ssse3.pmadd.ub.sw.128 llvm.x86.avx2.pmadd.ub.sw llvm.x86.avx512.pmaddubs.w.512" (x, y) piecewise
+op pmulhrsw "llvm.x86.ssse3.pmul.hr.sw.128 llvm.x86.avx2.pmul.hr.sw llvm.x86.avx512.pmul.hr.sw.512" (x, y) piecewise
 op psignb "llvm.x86.ssse3.psign.b.128 llvm.x86.avx2.psign.b" (x, y) piecewise
 op psignw "llvm.x86.ssse3.psign.w.128 llvm.x86.avx2.psign.w" (x, y) piecewise
 op psignd "llvm.x86.ssse3.psign.d.128 llvm.x86.avx2.psign.d" (x, y) piecewise

@@ -76,6 +76,12 @@ rule x86-round-low(x, y, const n)       => SIMD2(x, y, in3A(if width == 64 then 
 rule insertps(x, y, const n)            => SIMD2(x, y, in3A(0x21, n))
 rule dppd(x, y, const n)                => SIMD2(x, y, in3A(0x41, n))
 rule dpps(x, y, const n)                => SIMD2(x, y, in3A(0x40, n))
+rule [o O in x86-hadd 0x7C, x86-hsub 0x7D, x86-addsub 0xD0] : o(x, y) => SIMD2(x, y, O | (if width == 64 then 0x100 else 0x300))
+# The first of each two lanes is a difference, and the other a sum.
+rule vfmaddsub(x, y, z) when width == 32 => fma(x, y, VXOR(z, each-half(0x80000000)) as out)
+rule vfmaddsub(x, y, z)                 => fma(x, y, VXOR(z, VPACK64(BITCAST:F64(0x8000000000000000), BITCAST:F64(0))) as out)
+rule cvtpd2ps(x)                        => SIMD1(x, 0x15A)
+rule cvtpd2ps-256(x)                    => fptrunc:out(x)
 # The only one whose result is where others have an operand.
 rule vcvtps2ph(_, const n)              => code-with(node, "C4 E3 79 1D C0 n", n, "xmm0", "xmm0")
 
@@ -95,17 +101,66 @@ rule fptrunc(x) when lone(x, 32) and lone(out, 16) and lacks("f16c") => routine1
 rule fptrunc(x) when lone(x, 32) and lone(out, 16) => machine-code(node, "C4 E3 79 1D C0 04 66 0F 7E C0 0F B7 C0", "xmm0", "ax xmm0")
 
 # ---- integers
+# Any function of three bits, a bit of its result for each of the eight that they can be.
+form of-two(y: value, z: value, n: number): value when n == 0 => and(y, 0)
+form of-two(y, z, n) when n == 15       => or(y, -1)
+form of-two(y, z, n) when n == 8        => and(y, z)
+form of-two(y, z, n) when n == 14       => or(y, z)
+form of-two(y, z, n) when n == 6        => xor(y, z)
+form of-two(y, z, n) when n == 12       => y
+form of-two(y, z, n) when n == 10       => z
+form of-two(y, z, n) when n == 2        => and(xor(y, -1), z)
+form of-two(y, z, n) when n == 4        => and(y, xor(z, -1))
+form of-two(y, z, n)                    => xor(of-two(y, z, n ^ 15), -1)
+rule pternlog(x, y, z, const n) when ((n >> 4) & 15) == (n & 15) => of-two(y, z, n & 15)
+rule pternlog(x, y, z, const n) when (n & 15) == 0        => and(x, of-two(y, z, (n >> 4) & 15))
+rule pternlog(x, y, z, const n) when ((n >> 4) & 15) == 15 => or(x, of-two(y, z, n & 15))
+rule pternlog(x, y, z, const n) when (((n >> 4) ^ n) & 15) == 15 => xor(x, of-two(y, z, n & 15))
+rule pternlog(x, y, z, const n)         => or(and(x, of-two(y, z, (n >> 4) & 15)), and(xor(x, -1), of-two(y, z, n & 15)))
+form any-bit(x: value): value           => icmp(reduce-or:lane-type(x)(x), 0, ne)
+form whole-bits(x: value): value        => bitcast:bits-of(x)(x)
+form opposite(x: value): value          => xor(x, -1)
 rule [o C in pmaddwd 0x1F5, psadbw 0x1F6, psllw 0x1F1, pslld 0x1F2, psllq 0x1F3, psraw 0x1E1, psrad 0x1E2, psrlw 0x1D1, psrld 0x1D2, psrlq 0x1D3] : o(x, y) => SIMD2(x, y, C)
 rule [o O in pshufb 0x00, pmaddubsw 0x04, psignb 0x08, psignw 0x09, psignd 0x0A, pmulhrsw 0x0B] : o(x, y) => SIMD2(x, y, in38(O))
+rule [o O in packsswb 0x163, packssdw 0x16B, packuswb 0x167, packusdw 0x52B, pavgb 0x1E0, pavgw 0x1E3, pmulhw 0x1E5, pmulhuw 0x1E4,
+      phaddw 0x501, phaddd 0x502, phaddsw 0x503, phsubw 0x505, phsubd 0x506, phsubsw 0x507] : o(x, y) => SIMD2(x, y, O)
+form as-count(n: value): word            => VSPLAT64(BITCAST:F64(zext:int(64)(n)))
+form by-count(op: number, w: number): number => op + (if w == 16 then 1 else if w == 32 then 2 else 3)
+rule [o in shl-by, lshr-by] : o(_, const n) when (n & 0xFFFFFFFF) >= width => each-half(0)
+rule ashr-by(x, const n) when (n & 0xFFFFFFFF) >= width => ashr(x, width - 1)
+rule [o P in shl-by shl, lshr-by lshr, ashr-by ashr] : o(x, const n) => P(x, n)
+rule [o O in shl-by 0x1F0, lshr-by 0x1D0, ashr-by 0x1E0] : o(x, n) => SIMD2(x, as-count(n), by-count(O, width))
+rule [o O in shl-lanes 0x47, lshr-lanes 0x45, ashr-lanes 0x46] : o(x, n) => SIMD2(x, n, of-avx(width, O))
+# The top bit of a lane says which of the two it is.
+rule blendv(x, y, at)                   => select(icmp(whole-bits(at), 0, slt), y, x)
+form upper-half(x: value): value         => last-lanes(x, lanes(x) / 2)
+form lower-half(x: value): value         => first-lanes(x, lanes(x) / 2)
+rule movmsk(x) when words(x) == 2        => or(movmsk:out(lower-half(x)), shl(movmsk:out(upper-half(x)), lanes(x) / 2))
+rule movmsk(x) when width(x) == 8        => trunc:out(VSIGNS8(x) as int(64))
+rule movmsk(x) when width(x) == 32       => machine-code(node, "0F 50 C0", "xmm0", "ax")
+rule movmsk(x)                           => machine-code(node, "66 0F 50 C0", "xmm0", "ax")
+# One of eight lanes for each: of the four it is among, and of those halves the one its third bit says.
+form lanes-of-four(x: value, at: value): value => SIMD-ON2(x, x, at, in38(0x0C)) as x
+form lanes-of-eight(x: value, at: value): value => select(icmp(shl(at, 29), 0, slt), lanes-of-four(upper-half(x), at), lanes-of-four(lower-half(x), at))
+rule lanes-at(x, at)                     => joined(out, lanes-of-eight(x, lower-half(at)), lanes-of-eight(x, upper-half(at)))
+form half-of(t: type): type              => vector-of(lane-type(t), lanes(t) / 2)
+rule vmaskload(p, m) when words(m) == 2  => joined(out, vmaskload:half-of(out)(p, lower-half(m)), vmaskload:half-of(out)(ADD(p, 16) as p, upper-half(m)))
+rule vmaskload(_, m) when width(m) == 32 => machine-code(node, "C4 E2 71 2C 00", "ax xmm1", "xmm0")
+rule vmaskload(_, _)                     => machine-code(node, "C4 E2 71 2D 00", "ax xmm1", "xmm0")
+rule vmaskstore(p, m, x) when words(m) == 2 => vmaskstore(p, lower-half(m), lower-half(x)) ; vmaskstore(ADD(p, 16) as p, upper-half(m), upper-half(x)) ; nothing
+rule vmaskstore(_, m, _) when width(m) == 32 => machine-code(node, "C4 E2 71 2E 00", "ax xmm1 xmm0", "") ; nothing
+rule vmaskstore(_, _, _)                 => machine-code(node, "C4 E2 71 2F 00", "ax xmm1 xmm0", "") ; nothing
+form index-by(n: number): number         => 8 | (if n == 1 then 0 else if n == 2 then 0x40 else if n == 4 then 0x80 else 0xC0)
+rule vgather(_, _, _, _, const n) when width == 32 => code-with(node, "C4 E2 69 92 04 n", index-by(n), "xmm0 ax xmm1 xmm2", "xmm0 xmm2")
+rule vgather(_, _, _, _, const n)        => code-with(node, "C4 E2 E9 93 04 n", index-by(n), "xmm0 ax xmm1 xmm2", "xmm0 xmm2")
 rule phminposuw(x)                      => SIMD1(x, in38(0x41))
 rule mpsadbw(x, y, const n)             => SIMD2(x, y, in3A(0x42, n))
 rule vpermilps(x, at)                   => SIMD-ON2(x, x, at, in38(0x0C))
 rule vpermilpd(x, at)                   => SIMD-ON2(x, x, at, in38(0x0D))
-form any-bit(x: value): value           => icmp(reduce-or:lane-type(x)(x), 0, ne)
 form any-sign(x: value): value          => icmp(reduce-or:lane-type(x)(x), 0, slt)
+rule ptestz(x, y)                       => zext:out(opposite(any-bit(and(x, y))))
+rule ptestc(x, y)                       => zext:out(opposite(any-bit(and(xor(x, -1), y))))
 rule ptestnzc(x, y)                     => zext:out(and(any-bit(and(x, y)), any-bit(and(xor(x, -1), y))))
-form whole-bits(x: value): value        => bitcast:bits-of(x)(x)
-form opposite(x: value): value          => xor(x, -1)
 rule vtestz(x, y)                       => zext:out(opposite(any-sign(and(whole-bits(x), whole-bits(y)))))
 rule vtestc(x, y)                       => zext:out(opposite(any-sign(and(opposite(whole-bits(x)), whole-bits(y)))))
 rule vtestnzc(x, y)                     => zext:out(and(any-sign(and(whole-bits(x), whole-bits(y))), any-sign(and(opposite(whole-bits(x)), whole-bits(y)))))
