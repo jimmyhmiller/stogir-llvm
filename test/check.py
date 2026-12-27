@@ -479,6 +479,32 @@ def wide_calls(attributes, flags):
     assert run(f"{name}.got") == "117 216 315 414 513 612 711 810 \n", run(f"{name}.got")
 
 
+TABLED = """
+#include <stdio.h>
+template <int N> __attribute__((noinline)) unsigned machine(const unsigned char *at, unsigned x) {
+  for (;;) switch (*at++) {
+    case 0: return x;
+    case 1: x += N; break;
+    case 2: x *= 3; break;
+    case 3: x ^= x >> 5; break;
+    case 4: x = x << 7 | x >> 25; break;
+    case 5: x -= at[0]; break;
+    case 6: x = ~x; break;
+    case 7: if (x & 1) at++; break;
+    case 8: x *= x; break;
+    default: x++;
+  }
+}
+unsigned NAME(const unsigned char *code) { return machine<7>(code, 11) + machine<9>(code, 5); }
+#ifdef MAIN
+unsigned other(const unsigned char *);
+int main() {
+  const unsigned char code[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 1, 4, 3, 8, 2, 7, 6, 5, 4, 0, 0};
+  printf("%u %u\\n", NAME(code), other(code));
+}
+#endif
+"""
+
 SHARED = """
 #include <stdio.h>
 typedef long long wide __attribute__((vector_size(32)));
@@ -497,14 +523,15 @@ int main() {
 """
 
 
-def one_of_several(level, flags):
-    """What two files both have, of which the linker keeps one's: a function of wide vectors is two here, which stay together."""
+def one_of_several(level, text, *flags):
+    """What two files both have, of which the linker keeps one's: a function of wide vectors is two here, and a switch has
+    a table of places in its function. All that is one function's stays together."""
     made = {}
     for part, more in [("main", ["-DNAME=own", "-DMAIN"]), ("other", ["-DNAME=other"])]:
-        name = folder / f"several-{part}{level}{len(flags)}"
-        Path(f"{name}.cpp").write_text(SHARED)
-        run(clang + "++", "-O1", "-mavx2", *flags, *more, "-c", f"{name}.cpp", "-o", f"{name}.theirs.o")
-        run(clang + "++", "-O1", "-mavx2", *flags, *more, "-c", "-emit-llvm", f"{name}.cpp", "-o", f"{name}.bc")
+        name = folder / f"several-{part}{level}{len(text)}{len(flags)}"
+        Path(f"{name}.cpp").write_text(text)
+        run(clang + "++", "-O1", *flags, *more, "-c", f"{name}.cpp", "-o", f"{name}.theirs.o")
+        run(clang + "++", "-O1", *flags, *more, "-c", "-emit-llvm", f"{name}.cpp", "-o", f"{name}.bc")
         run(tool, f"-O{level}", f"{name}.bc", "-o", f"{name}.ours.o")
         made[part] = name
     said = {}
@@ -512,8 +539,9 @@ def one_of_several(level, flags):
         for b in ("ours", "theirs"):
             for first, second in ((f"{made['main']}.{a}.o", f"{made['other']}.{b}.o"), (f"{made['other']}.{b}.o", f"{made['main']}.{a}.o")):
                 exe = f"{made['main']}.{a}.{b}.{first == f'{made["main"]}.{a}.o'}"
-                run(clang + "++", first, second, "-o", exe)
-                said[a, b, first] = run(exe)
+                for linker in ([], ["-fuse-ld=lld"] if shutil.which("ld.lld", path=f"{llvm}:{os.environ['PATH']}") else []):
+                    run(clang + "++", *linker, first, second, "-o", exe)
+                    said[a, b, first, *linker] = run(exe)
     assert len(set(said.values())) == 1, said
 
 
@@ -688,9 +716,10 @@ if not arm:
     jobs["a wide vector across a call, AVX from --cpu"] = (wide_calls, "nounwind", ["--cpu", "x86-64-v3"])
     jobs["a wide vector across a call, AVX from target-cpu"] = (wide_calls, '"target-cpu"="x86-64-v3"', [])
     jobs["a wide vector across a call, AVX from +avx2"] = (wide_calls, '"target-features"="+avx2"', [])
-    for level in ("0", "3"):
-        jobs[f"one of several of a wide vector's -O{level}"] = (one_of_several, level, [])
-        jobs[f"one of several of a wide vector's, in sections -O{level}"] = (one_of_several, level, ["-ffunction-sections"])
+    for level in ("0", "2", "3"):
+        for flags in ([], ["-ffunction-sections"]):
+            jobs[f"one of several of a wide vector's -O{level} {' '.join(flags)}"] = (one_of_several, level, SHARED, "-mavx2", *flags)
+            jobs[f"one of several with a table -O{level} {' '.join(flags)}"] = (one_of_several, level, TABLED, *flags)
     for level in ("0", "2"):
         jobs[f"unnamed arguments beside a wide vector, and Windows' -O{level}"] = (unnamed, level)
 for source in sorted(programs.glob("*.c*")):

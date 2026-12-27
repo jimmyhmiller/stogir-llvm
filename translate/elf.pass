@@ -240,9 +240,22 @@ fn group!(f: mut[File], a: ref[asm::Asm], p: mut[Pieces]) -> list[i64] {
       }; };
     };
     free!(borrow(known));
+    when(len(f.groups) > 0) { for r in a.relocs { table-grouped!(a, borrow(p), borrow(of), r); }; };
     of;
   };
 }
+# A function's table of its own addresses has no name, and names no function but a place in one: it is
+# in the group that is in, as the linker leaves both out or neither.
+fn table-grouped!(a: ref[asm::Asm], p: mut[Pieces], of: mut[list[i64]], r: asm::Reloc) -> void {
+  when(as[i64](r.sect) == asm::SEC-DATA-CONST) {
+    bind { y = asm::sym-at(a, r.sym); here = piece-at(borrow(p), as[i64](r.sect), r.off); } {
+      when(y.sect >= 0 and len(y.name) == 0 and of[here] == 0 and nameless?(a, p.all[here])) {
+        put(borrow(of), here, of[piece-at(borrow(p), y.sect, y.off)]);
+      };
+    };
+  };
+}
+fn nameless?(a: ref[asm::Asm], x: Piece) -> bool = x.symbol >= 0 and let y = asm::sym-at(a, as[u32](x.symbol)) in len(y.name) == 0;
 # A group's own section comes before all in it, and has their numbers.
 fn list-groups!(f: mut[File]) -> void {
   for k in range(0, len(f.parts)) { bind { g = f.parts[k].group; } { when(g != 0) { bind { x = element(borrow(f.groups), g - 1); } { set x.count = x.count + 1; }; }; }; };
