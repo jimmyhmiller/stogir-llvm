@@ -505,6 +505,24 @@ int main() {
 #endif
 """
 
+BEGUN = """
+#include <stdio.h>
+extern int order;
+int step(int x);
+struct Set { int value; Set(int x) : value(step(x)) {} ~Set() { printf("%d ", value % 10); } };
+template <int N> struct Each { inline static Set all{N}; };
+inline Set shared{5};
+static int use() { return Each<1>::all.value + Each<2>::all.value + shared.value; }
+static Set NAME{7};
+int CALLED() { return NAME.value + use(); }
+#ifdef MAIN
+int order;
+int step(int x) { return ++order * 10 + x; }
+int called2();
+int main() { printf("%d %d %d\\n", order, own.value % 10, (called2() > 0) + (CALLED() > 0)); }
+#endif
+"""
+
 SHARED = """
 #include <stdio.h>
 typedef long long wide __attribute__((vector_size(32)));
@@ -525,9 +543,9 @@ int main() {
 
 def one_of_several(level, text, *flags):
     """What two files both have, of which the linker keeps one's: a function of wide vectors is two here, and a switch has
-    a table of places in its function. All that is one function's stays together."""
+    a table of places in its function; and what makes a variable before the program begins. All that is one function's stays together."""
     made = {}
-    for part, more in [("main", ["-DNAME=own", "-DMAIN"]), ("other", ["-DNAME=other"])]:
+    for part, more in [("main", ["-DNAME=own", "-DCALLED=called1", "-DMAIN"]), ("other", ["-DNAME=other", "-DCALLED=called2"])]:
         name = folder / f"several-{part}{level}{len(text)}{len(flags)}"
         Path(f"{name}.cpp").write_text(text)
         run(clang + "++", "-O1", *flags, *more, "-c", f"{name}.cpp", "-o", f"{name}.theirs.o")
@@ -719,6 +737,7 @@ if not arm:
     for level in ("0", "2", "3"):
         for flags in ([], ["-ffunction-sections"]):
             jobs[f"one of several of a wide vector's -O{level} {' '.join(flags)}"] = (one_of_several, level, SHARED, "-mavx2", *flags)
+            jobs[f"one of several called before the program -O{level} {' '.join(flags)}"] = (one_of_several, level, BEGUN, *flags)
             jobs[f"one of several with a table -O{level} {' '.join(flags)}"] = (one_of_several, level, TABLED, *flags)
     for level in ("0", "2"):
         jobs[f"unnamed arguments beside a wide vector, and Windows' -O{level}"] = (unnamed, level)

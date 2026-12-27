@@ -16,7 +16,8 @@ fn section(s: ref[held::State], segment: String, name: String, flags: i64) -> i6
       when(s.sections[k].segment == segment and s.sections[k].name == name and (not(elf) or as[i64](s.sections[k].flags) == flags)) { set at = s.sections[k].number; };
     };
     if(at >= 0, at, do {
-      bind { n = to::section-for(s.h, llvm::kept-name(segment), llvm::kept-name(name), as[u32](flags)); } {
+      # (ELF's of that name that are not in the list are a group's, each its own.)
+      bind { n = if(elf, to::section(s.h, llvm::kept-name(segment), llvm::kept-name(name), as[u32](flags)), to::section-for(s.h, llvm::kept-name(segment), llvm::kept-name(name), as[u32](flags))); } {
         push!(borrow(s.sections), make held::Section { segment = segment; name = name; flags = as[u32](flags); number = n; });
         n;
       };
