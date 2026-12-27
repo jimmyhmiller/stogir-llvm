@@ -6,6 +6,7 @@ library
 
 use "native-backend.target" as target;
 use "native.cir-ops" as cop;
+use "native.cir" as cir;
 use "stogir-llvm.assembler" as text;
 use "stogir-llvm.aside" as aside;
 use "stogir-llvm.assembly" as assembly;
@@ -451,16 +452,26 @@ fn results(s: ref[held::State], t: u32, made: u32, at: mut[list[i64]], pads: boo
 
 # ---------------------------------------------------------------- the end of a block
 
+# Word `k` of a result as it is given back. Nobody may ask what is above an integer of less than 64 bits in
+# its register, unless it is said to be extended, so what would clear that is left out: what was called last
+# may have left its own result there.
+fn unextended(s: ref[held::State], t: u32, k: i64, w: u32) -> u32 =
+  let at = calls::scalar-at(s, t, k), x = cir::val(s.f, w) in
+  if(as[i64](x.op) == cop::OP-ZEXT and held::kind(s, at) == held::K-INTEGER and x.imm >= held::width(s, at) and
+     held::type-in(s, w) == cop::T-I64 and held::type-in(s, cir::operand(s.f, x, typed[u32](0))) == cop::T-I64,
+     cir::operand(s.f, x, typed[u32](0)), w);
 fn returned!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue], i: ref[llvm::LLVMOpaqueValue]) -> void {
   if(llvm::LLVMGetNumOperands(i) == typed[i32](0), to::ret(s.h, held::NO-WORD), bind { x = held::value(s, llvm::LLVMGetOperand(i, typed[u32](0))); } {
     if(s.hidden != held::NO-WORD, do { memory::stored(s, s.hidden, x, 0); to::ret(s.h, held::NO-WORD); },
        bind { var c = calls::new-call(); var places = list[i64]; var stacked = list[u32]; var kept = list[u32]; } {
          calls::placed!(s, x.type, foreign::three-reals?(llvm::LLVMGetFunctionCallConv(f)), borrow(places));
          calls::pass!(s, borrow(c), x, attribute?(f, s.numbers.attributes.signext, 0), 0);
+         bind { plain = s.level >= 2 and not(attribute?(f, s.numbers.attributes.signext, 0) or attribute?(f, s.numbers.attributes.zeroext, 0)); } {
          for k in range(0, len(places)) {
-           if(places[k] == calls::IN-REGISTER, push!(borrow(kept), c.args[k]), push!(borrow(stacked),
+           if(places[k] == calls::IN-REGISTER, push!(borrow(kept), if(plain, unextended(s, x.type, k, c.args[k]), c.args[k])), push!(borrow(stacked),
                 # One of 80 bits is passed as the address of its copy.
                 if(calls::extended-word?(s, x.type, k), c.args[k], x87::widened(s, calls::crosses-as(s, x.type, k), c.args[k]))));
+         };
          };
          for k in range(0, len(stacked)) { x87::give!(s, stacked[len(stacked) - 1 - k]); };
          to::returns(s.h, len(kept), calls::first-of(borrow(kept)));

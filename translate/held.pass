@@ -79,6 +79,7 @@ record Node {
 # LLVM's numbers for the attributes that are read here.
 record Attributes {
   signext: u32 = llvm::attribute("signext");
+  zeroext: u32 = llvm::attribute("zeroext");
   sret: u32 = llvm::attribute("sret");
   byval: u32 = llvm::attribute("byval");
   align: u32 = llvm::attribute("align");

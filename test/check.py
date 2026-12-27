@@ -301,6 +301,19 @@ def read_first(attributes, asked):
     assert ("nothing_there" in run(llvm / "llvm-objdump", "-dr", f"{name}.o")) == asked
 
 
+def called_last():
+    """What is above a short integer that is returned is nobody's concern, so a call that gives it is the last thing done; but not if it is to be extended."""
+    name = folder / "called-last"
+    text = "declare i32 @word(i32)\ndeclare i1 @bit(i32)\n"
+    for attribute, of, by, size in (("", "word", "last_word", "i32"), ("", "bit", "last_bit", "i1"), ("zeroext ", "bit", "extended_bit", "i1")):
+        text += f"define {attribute}{size} @{by}(i32 %x) {{\n %r = call {size} @{of}(i32 %x)\n ret {size} %r\n}}\n"
+    Path(f"{name}.ll").write_text(text)
+    run(tool, "-O2", f"{name}.ll", "-o", f"{name}.o")
+    code = run(llvm / "llvm-objdump", "-d", "--no-show-raw-insn", f"{name}.o")
+    returns = {f: len(re.findall(r"\bret", part)) for f, part in re.findall(r"<_?(\w+)>:\n(.*?)(?=\n\n|\Z)", code, re.S)}
+    assert returns == {"last_word": 0, "last_bit": 0, "extended_bit": 1}, code
+
+
 WIDE_CALLEE = """
 define <8 x i32> @twist(<8 x i32> %v) {
   %r = shufflevector <8 x i32> %v, <8 x i32> poison, <8 x i32> <i32 7, i32 6, i32 5, i32 4, i32 3, i32 2, i32 1, i32 0>
@@ -481,6 +494,7 @@ jobs = {"library": (library,),
         "several results": (several,),
         "coldcc": (cold,),
         "a rotate by a number spread to every lane": (spread,),
+        "a call that gives a short integer returned": (called_last,),
         "what was read through is not null": (read_first, "", False),
         "what was read through may be null where that is said": (read_first, "null_pointer_is_valid", True),
         "tailcc between modules": (own_conventions, "tailcc"),
