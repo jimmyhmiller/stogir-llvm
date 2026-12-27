@@ -121,6 +121,13 @@ rule shufflevector(_, _)                                  => shuffled(node)
 
 # The same bits as another type. Bits to lanes: each lane's own bit, or none of it.
 rule bitcast(x) when mask(x) and mask                     => x as out
+# How many lanes there are before the first that is not nothing; all of them if every one is.
+form lanes-before(x: value): value                        => cttz(or(zext:int(64)(bitcast:int(lanes(x))(x)), 1 << lanes(x)), 0)
+rule cttz-elts(x, _) when width(x) > 1                    => cttz-elts:out(icmp(x, 0, ne), 0)
+rule cttz-elts(x, _) when lanes(x) < 64 and width == 64   => lanes-before(x)
+rule cttz-elts(x, _) when lanes(x) < 64 and width < 64    => trunc:out(lanes-before(x))
+rule cttz-elts(x, _) when lanes(x) == 64 and width == 64  => cttz(bitcast:int(64)(x), 0)
+rule cttz-elts(x, _) when lanes(x) == 64 and width < 64   => trunc:out(cttz(bitcast:int(64)(x), 0))
 rule bitcast(x) when mask(x) and lanes(x) > 16            =>
   all = lanes(x) ; n = power-above(all) / 2 ;
   bitcast:out(or(zext:int(all)(bitcast:int(n)(first-lanes(x, n))), shl(zext:int(all)(bitcast:int(all - n)(last-lanes(x, all - n))), n)))

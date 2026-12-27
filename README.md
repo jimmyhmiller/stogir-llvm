@@ -33,3 +33,6 @@ is listed; nothing is left out silently. Known to be missing:
 
 `python3 test/check.py` compiles C, C++, Zig and Rust programs from their
 compilers' IR and compares what they print with the compilers' own builds.
+
+`python3 test/vector_ops.py` compares every operation on whole vectors with clang's
+answers, and with `--count` how many instructions each takes.

@@ -31,7 +31,7 @@
    (apart asm/Asm) (inside bool)   ; what no linker reads of the debugging information, and if it is in this file too
    (elf bool)   ; what kind of file it is to be: that, or Mach-O
    (machine (ptr u8)) (has (fnptr (cc/NativeCc::C) [(ptr u8) (ptr i8)] bool))])   ; rustc's, and what tells its features
-(defn u :inline (Always) [(h u64)] (-> (ptr Unit)) (p/cast (ptr Unit) h))
+(defn u :inline (Always) [(h u64)] (-> (ptr Unit)) (p/claim (ptr Unit) h))
 (defn f :inline (Always) [(h u64)] (-> (ptr cir/Func)) (field (u h) func))
 (defn a :inline (Always) [(h u64)] (-> (ptr asm/Asm)) (field (u h) ta))
 

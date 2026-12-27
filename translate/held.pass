@@ -111,7 +111,7 @@ record Numbers {
 }
 record Former { name: String; op: i64; }
 construct Numbers as new-numbers();
-fn numbers() -> ref[Numbers] { if(llvm::shared() != typed[u64](0), as[ref[Numbers]](llvm::shared()), bind { var all = new-numbers(); } {
+fn numbers() -> ref[Numbers] { if(llvm::shared() != typed[u64](0), claim[ref[Numbers]](llvm::shared()), bind { var all = new-numbers(); } {
   for name in llvm::UNDERSTOOD { push!(borrow(all.understood), llvm::attribute(name)); };
   for op in range(0, ops::OPS) {
     bind { var from = 0; names = ops::KNOWN[op]; } {
@@ -128,7 +128,7 @@ fn numbers() -> ref[Numbers] { if(llvm::shared() != typed[u64](0), as[ref[Number
       };
     };
   };
-  as[ref[Numbers]](llvm::share!(all));
+  claim[ref[Numbers]](llvm::share!(all));
 }); }
 record Section { segment: String; name: String; flags: u32; number: i64; }
 record ThreadVariable { descriptor: u32; storage: u32; }

@@ -183,6 +183,7 @@ op va-copy "llvm.va_copy" (to, from) : nothing
 op va-end "llvm.va_end" (list) : nothing
 
 # All the lanes of a vector as one.
+op cttz-elts "llvm.experimental.cttz.elts" (x, poison)
 op reduce-add "llvm.vector.reduce.add" (x)
 op reduce-mul "llvm.vector.reduce.mul" (x)
 op reduce-and "llvm.vector.reduce.and" (x)

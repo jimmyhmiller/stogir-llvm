@@ -127,7 +127,7 @@
       (if (.wrong complaint) (.text complaint) wrong))))
 ;;; The object file of a module that is there, and what was wrong with it.
 (defn written [(m (ptr llvm/LLVMOpaqueModule)) (triple String) (cpu String) (features String) (out (mut (ArrayList u8)))] (-> String)
-  (emitted (primitive/cast (ptr LLVMOpaqueModule) m) true triple cpu features (mut out)))
+  (emitted (primitive/claim (ptr LLVMOpaqueModule) m) true triple cpu features (mut out)))
 (defn emitted [(m (ptr LLVMOpaqueModule)) (module bool) (triple String) (cpu String) (features String) (out (mut (ArrayList u8)))] (-> String)
   (let [for-triple (llvm/kept-name triple) for-cpu (llvm/kept-name cpu) for-features (llvm/kept-name features)
         (mut wrong) ""
@@ -153,7 +153,7 @@
 ;;; assembly's. Where a module keeps it is learnt, of one that is given its first entry:
 ;;; an address, which was of what is behind the list, and then how many there are.
 (const LONGEST 32)
-(defn word-at [(m (ptr LLVMOpaqueModule)) (k i64)] (-> (ptr u64)) (primitive/index (primitive/cast (ptr u64) m) k))
+(defn word-at [(m (ptr LLVMOpaqueModule)) (k i64)] (-> (ptr u64)) (primitive/index (primitive/claim (ptr u64) m) k))
 (defn entries [(m (ptr LLVMOpaqueModule)) (place i64)] (-> i64) (cast i64 (& (load (word-at m (+ place 1))) (: 0xFFFFFFFF u64))))
 (defn assembly-place [(context (ptr LLVMOpaqueContext))] (-> i64)
   (let [m (LLVMModuleCreateWithNameInContext c"place" context)
@@ -172,7 +172,7 @@
 ;;; The object file of module `of`'s assembly added to `out`, which gets nothing if
 ;;; there is none; and what is wrong with it, or nothing.
 (defn module-assembled [(direct (ptr wire/View)) (of (ptr llvm/LLVMOpaqueModule)) (triple String) (cpu String) (features String) (out (mut (ArrayList u8)))] (-> String)
-  (let [from (primitive/cast (ptr LLVMOpaqueModule) of)
+  (let [from (primitive/claim (ptr LLVMOpaqueModule) of)
         place (assembly-place (LLVMGetModuleContext from))]
     (if (= (entries from place) 0) ""
         (let [context (LLVMContextCreate)

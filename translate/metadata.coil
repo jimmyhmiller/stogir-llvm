@@ -14,7 +14,7 @@
 (defn no-record? :inline (Always) [(r (ptr llvm/LLVMOpaqueDbgRecord))] (-> bool) (= r (cast (ptr llvm/LLVMOpaqueDbgRecord) 0)))
 ;;; Nodes by address, which code is marked with.
 (defn address-of :inline (Always) [(n (ptr llvm/LLVMOpaqueMetadata))] (-> u64) (primitive/cast u64 n))
-(defn node-at :inline (Always) [(address u64)] (-> (ptr llvm/LLVMOpaqueMetadata)) (primitive/cast (ptr llvm/LLVMOpaqueMetadata) address))
+(defn node-at :inline (Always) [(address u64)] (-> (ptr llvm/LLVMOpaqueMetadata)) (primitive/claim (ptr llvm/LLVMOpaqueMetadata) address))
 
 ;;; Operand `k` as a value, which a constant is, and as a node; and how many.
 (defn operand-value [(c (ptr llvm/LLVMOpaqueContext)) (n (ptr llvm/LLVMOpaqueMetadata)) (k i64)] (-> (ptr llvm/LLVMOpaqueValue))

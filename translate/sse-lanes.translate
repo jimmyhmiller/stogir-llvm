@@ -49,6 +49,17 @@ form of-avx(w: number, op: number): number            => 0x4000500 | op | (if w 
 rule [o O in shl 0x47, lshr 0x45] : o(x, n) when whole-int and width >= 32 and not lacks("avx2") => SIMD2(x, n, of-avx(width, O))
 rule ashr(x, n) when whole-int and width == 32 and not lacks("avx2") => SIMD2(x, n, of-avx(32, 0x46))
 
+# Of 8 and 16 bits by halves, quarters and so on of a lane, each if that bit of the count says so, which is brought to the top
+# of `m` for it. By a number that comes to be known all of them are worked out but for the moves that it is made of.
+form step(x: value, k: number, way: number): value when way == 0 => shl(x, k)
+form step(x, k, way) when way == 1                    => lshr(x, k)
+form step(x, k, way)                                  => ashr(x, k)
+form in-steps(x: value, m: value, k: number, way: number): value when k == 0 => x
+form in-steps(x, m, k, way)                           => in-steps(select(icmp(m, 0, slt), step(x, k, way), x), add(m, m), k / 2, way)
+rule [o Way in shl 0, lshr 1, ashr 2] : o(x, n) when whole-int and width == 8  => in-steps(x, left(n, 16, 5) as out, 4, Way)
+rule [o Way in shl 0, lshr 1, ashr 2] : o(x, n) when whole-int and width == 16 => in-steps(x, left(n, 16, 12) as out, 8, Way)
+rule ashr(x, n) when whole-int and width == 64 and not lacks("avx2") => sign = lshr(tops(64) as out, n) ; sub(xor(lshr(x, n), sign), sign)
+
 form not-any(x)                                       => VXOR(x, each-half(-1))
 form bitwise(c, x, y)                                 => VOR(VAND(c, x), VANDNOT(c, y))
 form widened-mask(x, w: number, m: number) when w == m => x
@@ -62,9 +73,12 @@ form paired-masks(x, y, m)                            => SIMD2(x, y, wholes(if m
 # The low bit of each byte. (Bytes are not shifted, and backend/masks.pass knows this one.)
 rule trunc(x) when mask and whole-int(x) and width(x) == 8 => ones = each-half(0x0101010101010101) ; widened-mask(VCEQ8(VAND(x, ones), ones), 8, mask-lane)
 
+# An instruction of SSE4.1 or 4.2 that is said by a second byte.
+form of-41(op: number): number                        => 0x500 | op
 form equal(x, y, w: number) when w == 8               => VCEQ8(x, y)
 form equal(x, y, w) when w == 16                      => VCEQ16(x, y)
 form equal(x, y, w) when w == 32                      => VCEQ32(x, y)
+form equal(x, y, w) when w == 64 and not lacks("sse4.1") => SIMD2(x, y, of-41(0x29))
 form equal(x, y, w)                                   => same = VCEQ32(x, y) ; VAND(same, in-order32(same, 0xB1))
 # Of 64 bits the high halves decide, or if they are the same the low ones, whose
 # tops have been turned round.
@@ -78,6 +92,21 @@ form above(x, y, w)                                   => turn = each-half(0x8000
 form above-unsigned(x, y, w: number) when w == 64     => turn = tops(32) ; above64(VXOR(x, turn), VXOR(y, turn))
 form above-unsigned(x, y, w)                          => turn = tops(w) ; above(VXOR(x, turn), VXOR(y, turn), w)
 form compared-as(x, y, w: number, p: number) when p == eq => equal(x, y, w)
+# No less than: the greater of the two is it.
+form compared-as(x, y, w, p) when p == uge and w == 8 => VCEQ8(SIMD2(x, y, wholes(0xDE)), x)
+form compared-as(x, y, w, p) when p == ule and w == 8 => VCEQ8(SIMD2(x, y, wholes(0xDA)), x)
+form compared-as(x, y, w, p) when p == uge and w == 16 and not lacks("sse4.1") => VCEQ16(SIMD2(x, y, of-41(0x3E)), x)
+form compared-as(x, y, w, p) when p == ule and w == 16 and not lacks("sse4.1") => VCEQ16(SIMD2(x, y, of-41(0x3A)), x)
+form compared-as(x, y, w, p) when p == uge and w == 32 and not lacks("sse4.1") => VCEQ32(SIMD2(x, y, of-41(0x3F)), x)
+form compared-as(x, y, w, p) when p == ule and w == 32 and not lacks("sse4.1") => VCEQ32(SIMD2(x, y, of-41(0x3B)), x)
+form compared-as(x, y, w, p) when w == 64 and not lacks("sse4.2") and p == sgt => SIMD2(x, y, of-41(0x37))
+form compared-as(x, y, w, p) when w == 64 and not lacks("sse4.2") and p == slt => SIMD2(y, x, of-41(0x37))
+form compared-as(x, y, w, p) when w == 64 and not lacks("sse4.2") and p == sge => not-any(SIMD2(y, x, of-41(0x37)))
+form compared-as(x, y, w, p) when w == 64 and not lacks("sse4.2") and p == sle => not-any(SIMD2(x, y, of-41(0x37)))
+form compared-as(x, y, w, p) when w == 64 and not lacks("sse4.2") and p == ugt => turn = tops(64) ; compared-as(VXOR(x, turn), VXOR(y, turn), w, sgt)
+form compared-as(x, y, w, p) when w == 64 and not lacks("sse4.2") and p == ult => turn = tops(64) ; compared-as(VXOR(x, turn), VXOR(y, turn), w, slt)
+form compared-as(x, y, w, p) when w == 64 and not lacks("sse4.2") and p == uge => turn = tops(64) ; compared-as(VXOR(x, turn), VXOR(y, turn), w, sge)
+form compared-as(x, y, w, p) when w == 64 and not lacks("sse4.2") and p == ule => turn = tops(64) ; compared-as(VXOR(x, turn), VXOR(y, turn), w, sle)
 form compared-as(x, y, w, p) when p == ne             => not-any(equal(x, y, w))
 form compared-as(x, y, w, p) when p == ugt            => above-unsigned(x, y, w)
 form compared-as(x, y, w, p) when p == uge            => not-any(above-unsigned(y, x, w))
@@ -98,6 +127,10 @@ rule trunc(x) when whole-int and whole-int(x) and width(x) == 32 and width == 16
 rule trunc(x) when whole-int and whole-int(x) and width(x) == 64 and width == 32 => in-order32(x, 0x88)
 
 rule abs(x, _) when whole-int                         => below = compared-as(x, none, width, slt) as out ; sub(xor(x, below), below)
+# (SSE4.1 has them for every width but 64 bits.)
+rule [o O in smin 0x38, smax 0x3C] : o(x, y) when whole-int and width == 8 and not lacks("sse4.1") => SIMD2(x, y, of-41(O))
+rule [o O in smin 0x39, umin 0x3B, smax 0x3D, umax 0x3F] : o(x, y) when whole-int and width == 32 and not lacks("sse4.1") => SIMD2(x, y, of-41(O))
+rule [o O in umin 0x3A, umax 0x3E] : o(x, y) when whole-int and width == 16 and not lacks("sse4.1") => SIMD2(x, y, of-41(O))
 rule smax(x, y) when whole-int and width == 16        => SIMD2(x, y, wholes(0xEE))
 rule smin(x, y) when whole-int and width == 16        => SIMD2(x, y, wholes(0xEA))
 rule umax(x, y) when whole-int and width == 8         => SIMD2(x, y, wholes(0xDE))

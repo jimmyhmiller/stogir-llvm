@@ -314,6 +314,26 @@ def called_last():
     assert returns == {"last_word": 0, "last_bit": 0, "extended_bit": 1}, code
 
 
+def lanes_moved():
+    """Bytes are shifted a half, a quarter and an eighth of the way, each by a bit of the count, and by a count that turns out to be known at once; and the rest that AVX2 has one instruction for."""
+    name = folder / "lanes-moved"
+    vector, each = "<32 x i8>", lambda k: "<" + ", ".join([f"i8 {k}"] * 32) + ">"
+    head = f"(ptr %x, ptr %y, ptr %to) {{\n %a = load {vector}, ptr %x, align 1\n %b = load {vector}, ptr %y, align 1\n"
+    tail = f" store {vector} %r, ptr %to, align 1\n ret void\n}}\n"
+    Path(f"{name}.ll").write_text(
+        f"target triple = \"x86_64-unknown-linux-gnu\"\ndefine void @unknown{head} %n = and {vector} %b, {each(7)}\n %r = lshr {vector} %a, %n\n{tail}"
+        f"define void @found{head} %p = alloca {vector}\n store {vector} {each(4)}, ptr %p\n %n = load {vector}, ptr %p\n %r = lshr {vector} %a, %n\n{tail}"
+        f"define void @chosen{head} %c = icmp slt {vector} %a, zeroinitializer\n %r = select <32 x i1> %c, {vector} %a, {vector} %b\n{tail}"
+        f"define i32 @signs(ptr %x, ptr %y) {{\n %a = load {vector}, ptr %x, align 1\n %b = load {vector}, ptr %y, align 1\n %c = icmp ne {vector} %a, %b\n %r = bitcast <32 x i1> %c to i32\n ret i32 %r\n}}\n")
+    run(tool, "-O2", "--cpu", "x86-64-v3", f"{name}.ll", "-o", f"{name}.o")
+    code = run(llvm / "llvm-objdump", "-d", "--no-show-raw-insn", f"{name}.o")
+    parts = dict(re.findall(r"<(\w+)>:\n(.*?)(?=\n\n|\Z)", code, re.S))
+    count = lambda f, what: len(re.findall(rf"\b{what}\b", parts[f]))
+    assert count("unknown", "vpblendvb") == 3 and count("found", "vpblendvb") == 0 and count("found", "vpsrlw") == 1, code
+    assert count("chosen", "vpblendvb") == 1 and count("chosen", "vpcmpgtb") == 0, code
+    assert count("signs", "vpmovmskb") == 1 and count("signs", "vpcmpeqb") == 1, code
+
+
 WIDE_CALLEE = """
 define <8 x i32> @twist(<8 x i32> %v) {
   %r = shufflevector <8 x i32> %v, <8 x i32> poison, <8 x i32> <i32 7, i32 6, i32 5, i32 4, i32 3, i32 2, i32 1, i32 0>
@@ -494,6 +514,7 @@ jobs = {"library": (library,),
         "several results": (several,),
         "coldcc": (cold,),
         "a rotate by a number spread to every lane": (spread,),
+        "lanes shifted and chosen": (lanes_moved,),
         "a call that gives a short integer returned": (called_last,),
         "what was read through is not null": (read_first, "", False),
         "what was read through may be null where that is said": (read_first, "null_pointer_is_valid", True),
