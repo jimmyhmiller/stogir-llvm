@@ -6,7 +6,8 @@
 # the inputs, `0` for one in the register of output 0; `!i` for a block the
 # assembly may go to; and after `~` what else it writes. After `*` an operand is what
 # lies at an address, which is given among the inputs for an output as well. `|` is
-# between constraints of which any will do.
+# between constraints of which any will do. `={@ccz}` is an output that is a condition of
+# the machine's, as the assembly leaves its flags: 1 if it is so and 0 if not.
 
 library
 
@@ -43,6 +44,7 @@ record Operand {
   type: u32;
   used: bool;          # an output: anything reads it
   carried: bool = false; # no value here is in such a register: it goes by memory
+  condition: String = ""; # an output that is one: which
   value: held::Held = held::none();
 }
 
@@ -50,6 +52,7 @@ construct Operand as operand();
 
 # ---------------------------------------------------------------- operands
 
+const CONDITION = "{@cc";
 # Whether the constraint has the letter `x`.
 fn offers?(code: String, x: i64) -> bool = (any k in range(0, len(code)) : text::at(code, k) == x);
 # One part of the line, from `k` on, as an operand.
@@ -67,6 +70,7 @@ fn operand-said(s: ref[held::State], i: ref[llvm::LLVMOpaqueValue], said: String
       choose {
         o.way => do { };
         o.place => do { when(text::digits?(code)) { set o.tied = text::number-in(code); }; };
+        o.role == OUTPUT and llvm::starts?(code, CONDITION) => do { set o.kind = registers::GENERAL; set o.condition = text::piece(code, len(CONDITION), len(code) - 1); };
         text::at(code, 0) == 123 => bind { name = text::piece(code, 1, len(code) - 1); } {
           set o.register = registers::named(name);
           set o.fixed = true;
@@ -139,8 +143,9 @@ release Site as release!(input);
 fn symbol-operand(input: ref[Site], k: i64) -> ref[llvm::LLVMOpaqueValue] =
   if(wire::present?(input.unit), input.symbols[k], llvm::LLVMGetOperand(input.at, as[u32](k)));
 
-fn parse!(s: ref[held::State], input: ref[Site], out: mut[list[Operand]]) -> void {
-  bind { line = text::constraints(input.callee); result = input.result; var from = 0; var k = 0; var made = 0; var given = 0; } {
+# (The names of conditions are in `line`.)
+fn parse!(s: ref[held::State], input: ref[Site], line: String, out: mut[list[Operand]]) -> void {
+  bind { result = input.result; var from = 0; var k = 0; var made = 0; var given = 0; } {
     while(k <= len(line) and len(line) > 0) {
       when(k == len(line) or text::at(line, k) == 44) {
         bind { var o = operand-said(s, input.at, text::piece(line, from, k)); } {
@@ -168,7 +173,6 @@ fn parse!(s: ref[held::State], input: ref[Site], out: mut[list[Operand]]) -> voi
       };
       set k = k + 1;
     };
-    text::forget(line);
   };
 }
 
@@ -294,6 +298,25 @@ fn way-taken!(s: ref[held::State], register: i64, n: i64, out: mut[list[u8]]) ->
   registers::written!(register, if(target::x64?(), 107, 119), 32, false, borrow(out));
   text::add!(borrow(out), if(target::x64?(), ", ", ", #")); text::add-number!(borrow(out), n);
   text::add!(borrow(out), if(target::x64?(), "\njmp ", "\nb ")); label!(s, "sg_ways_end\n", borrow(out));
+}
+
+# The outputs that are conditions, each a whole register of 0 or 1. Nothing is between the program's
+# own text and these but moves and jumps, and none of those changes a flag.
+fn conditions-written!(all: mut[list[Operand]], out: mut[list[u8]]) -> void {
+  for o in all {
+    when(len(o.condition) > 0) {
+      if(target::x64?(), do {
+        text::add!(borrow(out), "\nset"); text::add!(borrow(out), o.condition); text::add!(borrow(out), " ");
+        registers::written!(o.register, 98, 8, false, borrow(out));
+        text::add!(borrow(out), "\nmovzx "); registers::written!(o.register, 107, 32, false, borrow(out));
+        text::add!(borrow(out), ", "); registers::written!(o.register, 98, 8, false, borrow(out));
+      }, do {
+        text::add!(borrow(out), "\ncset "); registers::written!(o.register, 120, 64, false, borrow(out));
+        text::add!(borrow(out), ", "); text::add!(borrow(out), o.condition);
+      });
+      text::add!(borrow(out), "\n");
+    };
+  };
 }
 
 # Of many outputs each is stored as soon as there is one, as there may be no
@@ -495,8 +518,8 @@ fn inline!(s: ref[held::State], i: ref[llvm::LLVMOpaqueValue], callee: ref[llvm:
   };
 }
 fn execute!(s: ref[held::State], input: ref[Site], way: mut[u32]) -> held::Held {
-  bind { var all = list[Operand]; var out = list[u8]; template = text::asm-text(input.callee); faults = len(s.faults); } {
-    parse!(s, input, borrow(all));
+  bind { var all = list[Operand]; var out = list[u8]; template = text::asm-text(input.callee); line = text::constraints(input.callee); faults = len(s.faults); } {
+    parse!(s, input, line, borrow(all));
     for o in all {
       # Empty assembly observes the value of a direct memory input, or the address of
       # another. A template with instructions would need the operand in the target's syntax.
@@ -515,6 +538,7 @@ fn execute!(s: ref[held::State], input: ref[Site], way: mut[u32]) -> held::Held 
           set input.end = len(out);
           when(intel and text::signed?(input.callee)) { text::add!(borrow(out), "\n"); text::add!(borrow(out), INTEL); };
           when(chooser >= 0) { ways-written!(s, borrow(all), chooser, borrow(out)); };
+          conditions-written!(borrow(all), borrow(out));
           when(room?(borrow(all))) { stores-written!(s, borrow(all), borrow(out)); };
           if(len(s.faults) > faults, held::none(), bind { code = code-of(s, input, text::made(borrow(out))); } {
             choose {
@@ -527,6 +551,7 @@ fn execute!(s: ref[held::State], input: ref[Site], way: mut[u32]) -> held::Held 
       };
     })); } {
       text::forget(template);
+      text::forget(line);
       free!(borrow(all));
       free!(borrow(out));
       x;
