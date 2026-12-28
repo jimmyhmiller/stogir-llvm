@@ -557,6 +557,8 @@ fn value(s: ref[State], v: ref[llvm::LLVMOpaqueValue]) -> Held {
   let known = values-get(s, llvm::address-of(v)) in if(not(none?(known)), known, absent!(s, v)); }
 fn absent!(s: ref[State], v: ref[llvm::LLVMOpaqueValue]) -> Held { choose {
   llvm::LLVMIsConstant(v) != typed[i32](0) => keep-constant!(s, v, constants::value(s, v));
+  # What has nothing in it was not kept.
+  words(s, llvm-type(s, llvm::LLVMTypeOf(v))) == 0 => none();
   else => missing!(s, v);
 }; }
 fn keep!(s: ref[State], v: ref[llvm::LLVMOpaqueValue], x: Held) -> Held { unless(none?(x)) { values-set!(s, llvm::address-of(v), x); }; x; }

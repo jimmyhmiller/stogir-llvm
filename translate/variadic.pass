@@ -94,10 +94,38 @@ fn keep!(s: ref[held::State], room: u32, at: i64, w: u32, bytes: i64) -> void { 
 fn unnamed-list(s: ref[held::State]) -> u32 {
   if(s.variadic != held::NO-WORD, s.variadic, do { held::fault!(s, "variable arguments in a function without any", llvm::nothing()); held::number-word(s, 0); });
 }
-# The argument a list is at, and the list moved past it: slots of 8 bytes. (What
-# reads a record is said in the program itself.)
-fn next-unnamed(s: ref[held::State], list-at: u32, t: u32) -> held::Held {
-  when(as-record?(s)) { held::fault!(s, "reading of a variable argument", llvm::nothing()); };
+# The argument a list is at, and the list moved past it: slots of 8 bytes, or by a record.
+fn next-unnamed(s: ref[held::State], list-at: u32, t: u32) -> held::Held { choose {
+  not(as-record?(s)) => next-of-stack(s, list-at, t);
+  target::x64?() and s.given-list != GIVEN-ADDRESS and held::words(s, t) == 1 and held::kind(s, t) != held::K-RECORD and held::kind(s, t) != held::K-ARRAY => next-of-record(s, list-at, t);
+  else => do { held::fault!(s, "reading of a variable argument", llvm::nothing()); held::number-value(s, t, 0); };
+}; }
+# On x86-64 it is where the registers were kept, if one of its kind is left there, and on the stack else.
+fn next-of-record(s: ref[held::State], list-at: u32, t: u32) -> held::Held {
+  bind { k = held::kind(s, t); bytes = held::memory-bytes(s, t); } {
+    bind { whole = (k == held::K-INTEGER or k == held::K-POINTER) and bytes <= 8; stacked = k == held::K-REAL and held::width(s, t) == 80; } {
+      bind { at = if(whole, 0, 4); end = if(whole, whole-registers() * 8, whole-registers() * 8 + real-registers() * 16); over = to::loadmem(s.h, cop::T-I64, list-at, 8, 8, typed[i32](0)); } {
+        bind {
+          next = to::loadmem(s.h, cop::T-I64, list-at, at, 4, typed[i32](0));
+          above = if(bytes > 8, memory::word2(s, cop::OP-AND, cop::T-I64, to::offset(s.h, over, 15), held::number-word(s, 0 - 16)), over);
+        } {
+          bind { left = if(stacked, held::number-word(s, 0), compared(s, next, end)); } {
+            bind { here = chosen(s, left, memory::word2(s, cop::OP-ADD, cop::T-I64, to::loadmem(s.h, cop::T-I64, list-at, 16, 8, typed[i32](0)), next), above); } {
+              bind { x = memory::loaded(s, t, here, 0); } {
+                keep!(s, list-at, at, chosen(s, left, to::offset(s.h, next, if(whole, 8, 16)), next), 4);
+                keep!(s, list-at, 8, chosen(s, left, over, to::offset(s.h, above, if(bytes > 8, 16, 8))), 8);
+                x;
+              };
+            };
+          };
+        };
+      };
+    };
+  };
+}
+fn compared(s: ref[held::State], a: u32, end: i64) -> u32 = held::emit(s, cop::OP-ICMP, cop::T-I64, a, held::number-word(s, end), held::NO-WORD, 6, 0);
+fn chosen(s: ref[held::State], c: u32, a: u32, b: u32) -> u32 = held::emit(s, cop::OP-SELECT, cop::T-I64, c, a, b, 0, 0);
+fn next-of-stack(s: ref[held::State], list-at: u32, t: u32) -> held::Held {
   bind { at = to::loadmem(s.h, cop::T-I64, list-at, 0, 8, typed[i32](0)); } {
     bind { here = if(held::type-of-number(s, t).align <= 8, at, memory::word2(s, cop::OP-AND, cop::T-I64, to::offset(s.h, at, 15), held::number-word(s, 0 - 16))); } {
       bind { x = memory::loaded(s, t, here, 0); } {

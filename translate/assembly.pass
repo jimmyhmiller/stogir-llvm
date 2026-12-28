@@ -43,6 +43,7 @@ record Operand {
   register: i64 = 0 - 1;
   type: u32;
   used: bool;          # an output: anything reads it
+  address: bool = false; # it is in memory, and its register has where: the text has it as the machine writes that
   carried: bool = false; # no value here is in such a register: it goes by memory
   condition: String = ""; # an output that is one: which
   value: held::Held = held::none();
@@ -245,9 +246,16 @@ fn written!(s: ref[held::State], input: ref[Site], template: String, all: mut[li
         next == 124 => do { set shown = false; set k = k + 2; };
         next == 41 => do { set shown = true; set k = k + 2; };
         next == 123 => bind { stop = text::past(template, k + 2, 125); } {
-          bind { colon = min(stop, text::past(template, k + 2, 58)); } {
-            operand-written!(s, input, borrow(all), text::number-in(text::piece(template, k + 2, colon)), if(colon < stop, text::at(template, colon + 1), 0), borrow(out));
-          };
+          bind { colon = min(stop, text::past(template, k + 2, 58)); } { choose {
+            # Of no operand. Each text is assembled by itself, so what is its own needs no more to be so.
+            colon == k + 2 => bind { what = text::piece(template, k + 3, max(stop, k + 3)); } { choose {
+              what == "uid" => when(shown) { text::add!(borrow(out), "0"); };
+              what == "private" => when(shown) { text::add!(borrow(out), if(to::elf?(s.h), ".L", "L")); };
+              what == "comment" => when(shown) { text::add!(borrow(out), if(target::x64?(), "#", "//")); };
+              else => held::fault!(s, "text of assembly", input.at);
+            }; };
+            else => operand-written!(s, input, borrow(all), text::number-in(text::piece(template, k + 2, colon)), if(colon < stop, text::at(template, colon + 1), 0), borrow(out));
+          }; };
           set k = stop + 1;
         };
         else => bind { var stop = k + 1; } {
@@ -267,8 +275,17 @@ fn operand-written!(s: ref[held::State], input: ref[Site], all: mut[list[Operand
       text::add-number!(borrow(out), if(how == 110, 0 - held::known(s, o.value), held::known(s, o.value)));
     };
     o.kind == registers::NO-REGISTER => do { dollar!(input, o, how, borrow(out)); unless(to::elf?(s.h)) { text::add!(borrow(out), "_"); }; text::add!(borrow(out), SYMBOL-NAME); text::add-number!(borrow(out), k); };
+    o.address => address-written!(o.register, how, text::signed?(input.callee), borrow(out));
     else => registers::written!(o.register, how, held::lanes-wide(s, o.type), text::signed?(input.callee) and target::x64?(), borrow(out));
   }; });
+}
+# Letters say how wide what is there is, which an address does not; `${1:H}` is eight bytes on.
+fn address-written!(register: i64, how: i64, signed: bool, out: mut[list[u8]]) -> void {
+  bind { on = how == 72; } { choose {
+    not(target::x64?()) => do { text::add!(borrow(out), "["); registers::written!(register, 0, 64, false, borrow(out)); text::add!(borrow(out), "]"); };
+    signed => do { when(on) { text::add!(borrow(out), "8"); }; text::add!(borrow(out), "("); registers::written!(register, 113, 64, true, borrow(out)); text::add!(borrow(out), ")"); };
+    else => do { text::add!(borrow(out), "["); registers::written!(register, 113, 64, false, borrow(out)); when(on) { text::add!(borrow(out), " + 8"); }; text::add!(borrow(out), "]"); };
+  }; };
 }
 # AT&T's way of writing x86-64 has a `$` before what is itself the operand, and not what is there,
 # unless a letter asks for the bare number: `${1:c}`, `${1:P}`, and `${1:n}`, which is its negative.
@@ -370,6 +387,20 @@ fn code-of(s: ref[held::State], input: ref[Site], source: String) -> i64 {
   };
 }
 fn assembled!(s: ref[held::State], input: ref[Site], source: String, cpu: String, features: String) -> i64 {
+  if(text::alone?(), assembled-alone!(s, input, source, features), assembled-by-llvm!(s, input, source, cpu, features));
+}
+fn assembled-alone!(s: ref[held::State], input: ref[Site], source: String, features: String) -> i64 {
+  bind { var code = held::assembled(source, features); var at = list[u32]; var kinds = list[u32]; var names = list[String]; } {
+    bind { wrong = text::assemble-alone(source, text::triple(s.module), borrow(code.bytes), borrow(at), borrow(kinds), borrow(names)); } {
+      when(len(wrong) > 0) { held::fault!(s, wrong, input.at); };
+    };
+    for k in range(0, len(at)) { push!(borrow(code.fixes), make held::CodeFix { at = at[k]; kind = kinds[k]; name = names[k]; part = 0 - 1; place = 0; }); };
+    free!(borrow(at)); free!(borrow(kinds)); free!(borrow(names));
+    push!(borrow(s.codes), code);
+    len(s.codes) - 1;
+  };
+}
+fn assembled-by-llvm!(s: ref[held::State], input: ref[Site], source: String, cpu: String, features: String) -> i64 {
   bind { i = input.at; var o = object::object(); var code = held::assembled(source, features); } {
     bind { wrong = text::assemble(text::origin(input.unit, input.lines, input.start, input.end), source, text::triple(s.module), cpu, features, borrow(o.file)); } {
       if(len(wrong) > 0, held::fault!(s, wrong, i), do {
@@ -520,10 +551,10 @@ fn inline!(s: ref[held::State], i: ref[llvm::LLVMOpaqueValue], callee: ref[llvm:
 fn execute!(s: ref[held::State], input: ref[Site], way: mut[u32]) -> held::Held {
   bind { var all = list[Operand]; var out = list[u8]; template = text::asm-text(input.callee); line = text::constraints(input.callee); faults = len(s.faults); } {
     parse!(s, input, line, borrow(all));
+    # Empty assembly observes the value of a direct memory input, or the address of
+    # another. One with instructions has the address in a register.
+    unless(text::blank?(template)) { for k in range(0, len(all)) { when(all[k].role != WRITTEN and all[k].memory) { addressed!(s, input, element(borrow(all), k)); }; }; };
     for o in all {
-      # Empty assembly observes the value of a direct memory input, or the address of
-      # another. A template with instructions would need the operand in the target's syntax.
-      when(o.role != WRITTEN and o.memory and not(text::blank?(template))) { held::fault!(s, "memory operand in assembly text", input.at); };
       when(o.role != WRITTEN and o.kind != registers::NO-REGISTER and not(o.carried) and not(o.register == registers::UNUSED and o.role == OUTPUT and not(o.used)) and not(fits?(s, type-in-register(s, o.type, o.kind), o.kind))) { held::fault!(s, "type of an operand of assembly", input.at); };
     };
     bind { x = if(len(s.faults) > faults, held::none(), if(text::blank?(template) and not(goes?(borrow(all))), nothing-run!(s, input, borrow(all)), do {
@@ -557,6 +588,17 @@ fn execute!(s: ref[held::State], input: ref[Site], way: mut[u32]) -> held::Held 
       x;
     };
   };
+}
+fn addressed!(s: ref[held::State], input: ref[Site], o: ref[Operand]) -> void {
+  choose {
+    o.tied >= 0 => held::fault!(s, "memory operand of assembly that is another too", input.at);
+    o.place => do { };
+    # What has no address of its own is put where it has one.
+    else => bind { size = held::memory-bytes(s, o.type); } {
+      bind { room = to::slot(s.h, max(size, 1), 16); } { memory::write!(s, room, 0, o.value, 0); set o.value = held::one(s, held::int(s, 64), room); set o.type = held::int(s, 64); };
+    };
+  };
+  set o.role = INPUT; set o.kind = registers::GENERAL; set o.address = true; set o.carried = false;
 }
 const INTEL = ".intel_syntax noprefix";     # x86-64's text is said in two ways
 fn goes?(all: mut[list[Operand]]) -> bool = (any k in range(0, len(all)) : all[k].way);

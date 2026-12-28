@@ -603,7 +603,8 @@ fn fold!(s: ref[held::State]) -> void {
 }
 
 # Compile what was read. Its size as an object file, at to::bytes.
-fn compile!(s: ref[held::State], d: ref[debug::Debug]) -> i64 {
+# All that the object file is made of, or what a process is given to run.
+fn place!(s: ref[held::State], d: ref[debug::Debug]) -> void {
   to::compile-module(s.h);
   # What is told of each function by itself is told of each.
   when(s.folding and held::optimized(s) and not(s.described)) { fold!(s); };
@@ -623,5 +624,4 @@ fn compile!(s: ref[held::State], d: ref[debug::Debug]) -> i64 {
       set a = llvm::LLVMGetNextGlobalAlias(a);
     };
   };
-  to::object(s.h);
 }

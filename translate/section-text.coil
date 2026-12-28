@@ -1,0 +1,113 @@
+;;; What a module has as assembly, where there is no assembler of LLVM's (assembler.coil: alone?): sections of
+;;; bytes and texts, as programs add to a file for a debugger or a linker. Code there, and symbols, are refused.
+(module stogir-llvm.section-text)
+(import "coil.alloc" :use [malloc-allocator])
+(import "coil.arraylist" :use [ArrayList])
+(import "coil.primitive" :as p)
+(import "coil.string" :as str :use [format])
+(import "stogir-llvm.bridge" :as to)
+(import "stogir-llvm.objects" :as objects)
+
+(defstruct Reader [(h u64) (into i64) (outer (ArrayList i64)) (bytes (ArrayList u8)) (wrong String)])
+(defn wrong! [(r (mut Reader)) (what String) (statement String)] (-> void)
+  (when (= (.wrong r) "") (set! (.wrong r) (format (malloc-allocator) "{} in a module's assembly: {}" what statement))))
+
+(defn quoted-end [(text String) (from i64)] (-> i64)
+  (let [(mut i) (+ from 1)]
+    (while (and (< i (len text)) (!= (byte-at text i) #\")) (set! i (+ i (if (= (byte-at text i) #\\) 2 1))))
+    (min (+ i 1) (len text))))
+;;; Where the statement at `from` ends, or the part of one that a comma ends.
+(defn ending [(text String) (from i64) (part bool)] (-> i64)
+  (let [(mut i) from]
+    (while (and (< i (len text))
+                (let [c (byte-at text i)] (if part (!= c #\,) (and (!= c #\newline) (and (!= c #\;) (!= c #\#))))))
+      (set! i (if (= (byte-at text i) #\") (quoted-end text i) (+ i 1))))
+    (min i (len text))))
+(defn parts [(text String)] (-> (ArrayList String))
+  (let [(mut out) (ArrayList::new [String] (malloc-allocator)) (mut i) 0]
+    (while (< i (len text))
+      (let [end (ending text i true)] (push! (mut out) (trim (sub text i end))) (set! i (+ end 1))))
+    out))
+(defn bare [(text String)] (-> String)
+  (if (and (>= (len text) 2) (= (byte-at text 0) #\")) (sub text 1 (- (len text) 1)) text))
+
+(defn digit [(c u8)] (-> i64)
+  (cond (and (>= c #\0) (<= c #\9)) (cast i64 (- c #\0)) (and (>= c #\a) (<= c #\f)) (cast i64 (+ (- c #\a) 10))
+        (and (>= c #\A) (<= c #\F)) (cast i64 (+ (- c #\A) 10)) :else 99))
+(defn put! [(r (mut Reader)) (n i64) (bytes i64)] (-> void) (for [k (range 0 bytes)] (push! (mut (.bytes r)) (cast u8 (& (>> n (* 8 k)) 255)))))
+(defn text! [(r (mut Reader)) (part String) (statement String)] (-> void)
+  (if (or (< (len part) 2) (!= (byte-at part 0) #\") (!= (byte-at part (- (len part) 1)) #\")) (wrong! (mut r) "a text without quotes" statement)
+      (let [s (bare part) (mut i) 0]
+        (while (< i (len s))
+          (let [c (byte-at s i) next (if (< (+ i 1) (len s)) (byte-at s (+ i 1)) (: 0 u8))]
+            (cond
+              (!= c #\\) (do (put! (mut r) (cast i64 c) 1) (set! i (+ i 1)))
+              (< (digit next) 8)
+                (let [(mut n) 0 (mut k) (+ i 1)]
+                  (while (and (< k (len s)) (and (< k (+ i 4)) (< (digit (byte-at s k)) 8))) (set! n (+ (* n 8) (digit (byte-at s k)))) (set! k (+ k 1)))
+                  (put! (mut r) n 1) (set! i k))
+              :else
+                (let [known (cond (= next #\n) 10 (= next #\t) 9 (= next #\r) 13 (= next #\b) 8 (= next #\f) 12 (= next #\") 34 (= next #\\) 92 :else -1)]
+                  (when (< known 0) (wrong! (mut r) "an escape that is not known" statement))
+                  (put! (mut r) known 1) (set! i (+ i 2)))))))))
+(defn number! [(r (mut Reader)) (part String) (bytes i64) (statement String)] (-> void)
+  (let [minus (starts-with? part "-") t (if minus (sub part 1 (len part)) part) hexadecimal (or (starts-with? t "0x") (starts-with? t "0X"))
+        base (cond hexadecimal 16 (and (> (len t) 1) (= (byte-at t 0) #\0)) 8 :else 10) (mut n) 0 digits (if hexadecimal (sub t 2 (len t)) t)]
+    (when (= (len digits) 0) (wrong! (mut r) "what is no number" statement))
+    (for [c (cast (slice u8) digits)]
+      (when (>= (digit c) base) (wrong! (mut r) "what is no number" statement))
+      (set! n (p/iadd (p/imul n base) (digit c))))
+    (put! (mut r) (if minus (- 0 n) n) bytes)))
+(defn width [(word String)] (-> i64)
+  (cond (= word ".byte") 1 (or (= word ".2byte") (= word ".short") (= word ".hword")) 2 (or (= word ".4byte") (= word ".long") (= word ".int")) 4
+        (or (= word ".8byte") (= word ".quad") (= word ".xword")) 8 :else 0))
+
+(defn done! [(r (mut Reader))] (-> void)
+  (when (> (len (.bytes r)) 0)
+    (do (to/append (.h r) (.into r) (.data (.bytes r)) (len (.bytes r)) 1) (clear! (mut (.bytes r))))))
+(defn open! [(r (mut Reader)) (rest String) (statement String)] (-> void)
+  (let [all (parts rest) (mut flags) 0 a (malloc-allocator) more (len all)]
+    (if (not (to/elf? (.h r)))
+        (if (!= more 2) (wrong! (mut r) "a section of which more is said than its two names" statement)
+            (set! (.into r) (to/section-for (.h r) (str/to-cstr a (get all 0)) (str/to-cstr a (get all 1)) (: 0 u32))))
+        (do
+          (when (> more 1)
+            (for [c (cast (slice u8) (bare (get all 1)))]
+              (let [says (cond (= c #\a) objects/LOADED (= c #\w) objects/WRITABLE (= c #\M) 0x10 (= c #\S) 0x20 :else -1)]
+                (if (< says 0) (wrong! (mut r) "a section of a kind that has no translation" statement) (set! flags (| flags says))))))
+          (when (and (!= (& flags 0x30) 0) (or (!= (& flags 0x30) objects/JOINED-TEXTS) (!= more 4) (!= (get all 3) "1")))
+            (wrong! (mut r) "a section whose equal parts are joined, and not texts of bytes," statement))
+          (when (> more 2)
+            (let [kind (get all 2)]
+              (cond (or (= kind "%progbits") (= kind "@progbits")) (do) (or (= kind "%note") (= kind "@note")) (set! flags (| flags objects/NOTE))
+                    :else (wrong! (mut r) "a section of a kind that has no translation" statement))))
+          (when (and (> more 3) (= (& flags 0x30) 0)) (wrong! (mut r) "a section of which more is said than its kind" statement))
+          (when (= more 0) (wrong! (mut r) "a section without a name" statement))
+          (when (= (.wrong r) "") (set! (.into r) (to/section-for (.h r) c"" (str/to-cstr a (bare (get all 0))) (cast u32 flags))))))))
+(defn statement! [(r (mut Reader)) (s String)] (-> void)
+  (let [(mut n) 0]
+    (while (and (< n (len s)) (and (!= (byte-at s n) #\space) (!= (byte-at s n) #\tab))) (set! n (+ n 1)))
+    (let [word (sub s 0 n) rest (trim (sub s n (len s))) text (or (= word ".ascii") (= word ".asciz") (= word ".string"))]
+      (cond
+        (or (= word ".section") (= word ".pushsection"))
+          (do (done! (mut r)) (when (= word ".pushsection") (push! (mut (.outer r)) (.into r))) (open! (mut r) rest s))
+        (= word ".popsection")
+          (do (done! (mut r)) (if (= (len (.outer r)) 0) (wrong! (mut r) "an end of no section" s) (match (pop! (mut (.outer r))) (Some [k] (set! (.into r) k)) (None [] (do)))))
+        (not (or text (> (width word) 0))) (wrong! (mut r) "what is neither a section nor data" s)
+        (< (.into r) 0) (wrong! (mut r) "data that is in no section of its own" s)
+        :else (for [part (parts rest)]
+                (if text (do (text! (mut r) part s) (unless (= word ".ascii") (put! (mut r) 0 1))) (number! (mut r) part (width word) s)))))))
+
+;;; The sections of `text` into unit `h`, or what is wrong with it.
+(defn placed! [(h u64) (text String)] (-> String)
+  (let [a (malloc-allocator) (mut i) 0
+        (mut r) (Reader :h h :into -1 :outer (ArrayList::new [i64] a) :bytes (ArrayList::new [u8] a) :wrong "")]
+    (while (and (< i (len text)) (= (.wrong r) ""))
+      (let [end (ending text i false) s (trim (sub text i end))]
+        (when (!= s "") (statement! (mut r) s))
+        (set! i end)
+        (when (and (< i (len text)) (= (byte-at text i) #\#)) (while (and (< i (len text)) (!= (byte-at text i) #\newline)) (set! i (+ i 1))))
+        (set! i (+ i 1))))
+    (when (= (.wrong r) "") (done! (mut r)))
+    (free! (mut (.outer r))) (free! (mut (.bytes r)))
+    (.wrong r)))

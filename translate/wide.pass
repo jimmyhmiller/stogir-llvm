@@ -4,6 +4,7 @@
 library
 
 use "native.cir-ops" as cop;
+use "stogir-llvm.bridge" as to;
 use "stogir-llvm.held" as held;
 
 fn op(s: ref[held::State], code: i64, a: u32, b: u32) -> u32 = held::emit(s, code, cop::T-I64, a, b, held::NO-WORD, 0, 0);
@@ -138,6 +139,102 @@ fn multiplied(s: ref[held::State], x: held::Held, y: held::Held) -> held::Held {
       };
     };
     bind { z = together(s, x.type, borrow(r)); } { free!(borrow(a)); free!(borrow(b)); free!(borrow(r)); z; };
+  };
+}
+
+# `x`, or if `sign` is ones and not zero what it is short of zero.
+fn turned(s: ref[held::State], x: held::Held, sign: u32) -> held::Held {
+  bind { var a = list[u32]; var c = list[u32]; } {
+    apart!(s, x, borrow(a));
+    for k in range(0, len(a)) { put(borrow(a), k, op(s, cop::OP-XOR, a[k], sign)); push!(borrow(c), sign); };
+    bind { r = summed(s, together(s, x.type, borrow(a)), together(s, x.type, borrow(c)), 1); } { free!(borrow(a)); free!(borrow(c)); r; };
+  };
+}
+# How many zeros are above the highest one of `a`: all of its bits, if there is none.
+fn zeros-above(s: ref[held::State], a: span[u32]) -> u32 {
+  bind { var r = number(s, 64 * len(a)); } {
+    for k in range(0, len(a)) {
+      set r = select(s, a[k], op(s, cop::OP-ADD, held::emit(s, cop::OP-CLZ, cop::T-I64, a[k], held::NO-WORD, held::NO-WORD, 64, 0), number(s, 64 * (len(a) - 1 - k))), r);
+    };
+    r;
+  };
+}
+# How often `y` goes into `x`, or with `how & 1` what is left; `how & 2`: they have signs. It is divided as by hand, a bit
+# at a time from the highest there is: what is left so far is doubled with the next bit of `x`, and `y` taken from it if
+# it can be, which is a bit of the result. The bits of the result come in below as those of `x` go out above.
+fn divided(s: ref[held::State], x: held::Held, y: held::Held, how: i64) -> held::Held {
+  bind { n = limbs(s, x.type); whole = held::int(s, 64 * limbs(s, x.type)); signed = (how & 2) != 0; } {
+    bind { x = widened(s, x, whole, signed); y = widened(s, y, whole, signed); var a = list[u32]; var b = list[u32]; } {
+      apart!(s, x, borrow(a));
+      apart!(s, y, borrow(b));
+      bind {
+        sx = if(signed, op(s, cop::OP-ASHR, a[n - 1], number(s, 63)), number(s, 0));
+        sy = if(signed, op(s, cop::OP-ASHR, b[n - 1], number(s, 63)), number(s, 0));
+      } {
+        bind { q = divided-bits(s, if(signed, turned(s, x, sx), x), if(signed, turned(s, y, sy), y), (how & 1) != 0); sign = if((how & 1) != 0, sx, op(s, cop::OP-XOR, sx, sy)); t = x.type; } {
+          free!(borrow(a)); free!(borrow(b));
+          if(signed, turned(s, q, sign), q);
+        };
+      };
+    };
+  };
+}
+fn divided-bits(s: ref[held::State], x: held::Held, y: held::Held, left: bool) -> held::Held {
+  bind { n = limbs(s, x.type); again = to::block(s.h); done = to::block(s.h); index = to::variable(s.h, cop::T-I64);
+         var a = list[u32]; var d = list[u32]; var q = list[u32]; var r = list[u32]; } {
+    apart!(s, x, borrow(a));
+    apart!(s, y, borrow(d));
+    bind { skipped = zeros-above(s, span-of(a)); } {
+      free!(borrow(a));
+      set a = list[u32];
+      apart!(s, shifted(s, x, held::one(s, held::int(s, 64), skipped), 0), borrow(a));
+      bind { count = op(s, cop::OP-SUB, number(s, 64 * n), skipped); } {
+        for k in range(0, n) {
+          push!(borrow(q), to::variable(s.h, cop::T-I64));
+          push!(borrow(r), to::variable(s.h, cop::T-I64));
+          to::varwrite(s.h, q[k], s.block, a[k]);
+          to::varwrite(s.h, r[k], s.block, number(s, 0));
+        };
+        to::varwrite(s.h, index, s.block, count);
+        to::ifbr(s.h, icmp(s, 0, count, number(s, 0)), done, again);
+      };
+      to::position(s.h, again);
+      set s.block = again;
+      bind { var was = list[u32]; var now = list[u32]; var less = list[u32]; var out = number(s, 0); var borrowed = number(s, 0); } {
+        for k in range(0, n) { push!(borrow(was), to::varread(s.h, q[k])); };
+        for k in range(0, n) { push!(borrow(was), to::varread(s.h, r[k])); };
+        for k in range(0, 2 * n) {
+          push!(borrow(now), op(s, cop::OP-OR, op(s, cop::OP-SHL, was[k], number(s, 1)), out));
+          set out = op(s, cop::OP-LSHR, was[k], number(s, 63));
+        };
+        for k in range(0, n) {
+          bind { first = op(s, cop::OP-SUB, now[n + k], d[k]); } {
+            bind { under = op(s, cop::OP-OR, icmp(s, 6, now[n + k], d[k]), icmp(s, 6, first, borrowed)); } {
+              push!(borrow(less), op(s, cop::OP-SUB, first, borrowed));
+              set borrowed = under;
+            };
+          };
+        };
+        # It can be taken if the bit that went out above is one, or nothing was borrowed.
+        bind { taken = op(s, cop::OP-OR, out, op(s, cop::OP-XOR, borrowed, number(s, 1))); } {
+          for k in range(0, n) {
+            to::varwrite(s.h, q[k], s.block, if(k == 0, op(s, cop::OP-OR, now[0], taken), now[k]));
+            to::varwrite(s.h, r[k], s.block, select(s, taken, less[k], now[n + k]));
+          };
+        };
+        bind { next = to::offset(s.h, to::varread(s.h, index), 0 - 1); } {
+          to::varwrite(s.h, index, s.block, next);
+          to::ifbr(s.h, icmp(s, 0, next, number(s, 0)), done, again);
+        };
+        free!(borrow(was)); free!(borrow(now)); free!(borrow(less));
+      };
+      to::position(s.h, done);
+      set s.block = done;
+      free!(borrow(a));
+      set a = list[u32];
+      for k in range(0, n) { push!(borrow(a), to::varread(s.h, if(left, r[k], q[k]))); };
+    };
+    bind { z = together(s, x.type, borrow(a)); } { free!(borrow(a)); free!(borrow(d)); free!(borrow(q)); free!(borrow(r)); z; };
   };
 }
 

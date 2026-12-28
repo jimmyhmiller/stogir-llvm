@@ -704,6 +704,8 @@ fn fill-block!(s: ref[held::State], d: ref[debug::Debug], f: ref[llvm::LLVMOpaqu
             bind { from = s.block; } { end!(s, f, i, code); bring!(s, b, i, true, from); };
             set open = false;
           };
+          # What nobody asks for is not read, at any level: so a load of nowhere does no harm, as with LLVM.
+          code == llvm::LLVMLoad and llvm::no-use?(llvm::LLVMGetFirstUse(i)) and held::access(i) == 0 => set i = llvm::LLVMGetNextInstruction(i);
           else => do { instruction!(s, i, code); set i = llvm::LLVMGetNextInstruction(i); };
         };
       };

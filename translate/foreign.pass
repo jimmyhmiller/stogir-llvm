@@ -16,6 +16,7 @@ use "native.cir-ops" as cop;
 use "stogir-llvm.assembler" as text;
 use "stogir-llvm.bridge" as to;
 use "stogir-llvm.calls" as calls;
+use "stogir-llvm.features" as features;
 use "stogir-llvm.held" as held;
 use "stogir-llvm.llvm" as llvm;
 use "stogir-llvm.object" as object;
@@ -119,8 +120,9 @@ fn only-within?(f: ref[llvm::LLVMOpaqueValue]) -> bool {
 # Only code that has such registers passes anything in them.
 fn wide-call?(s: ref[held::State], i: ref[llvm::LLVMOpaqueValue]) -> bool =
   s.wide and not(within-module?(i)) and (wide-type?(s, llvm::LLVMTypeOf(i)) or (any k in range(0, as[i64](llvm::LLVMGetNumArgOperands(i))) : wide-type?(s, llvm::LLVMTypeOf(llvm::LLVMGetOperand(i, as[u32](k))))));
+# (So LLVM too has it in pieces, for a function without those.)
 fn wide-function?(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue]) -> bool =
-  target::x64?() and (wide-type?(s, llvm::LLVMGetReturnType(llvm::LLVMGlobalGetValueType(f))) or (any k in range(0, as[i64](llvm::LLVMCountParams(f))) : wide-type?(s, llvm::LLVMTypeOf(llvm::LLVMGetParam(f, as[u32](k))))));
+  target::x64?() and (wide-type?(s, llvm::LLVMGetReturnType(llvm::LLVMGlobalGetValueType(f))) or (any k in range(0, as[i64](llvm::LLVMCountParams(f))) : wide-type?(s, llvm::LLVMTypeOf(llvm::LLVMGetParam(f, as[u32](k)))))) and features::has-of?(s, f, "avx");
 fn foreign-call?(s: ref[held::State], i: ref[llvm::LLVMOpaqueValue]) -> bool = foreign?(llvm::LLVMGetInstructionCallConv(i)) or wide-call?(s, i);
 
 fn function?(v: ref[llvm::LLVMOpaqueValue]) -> bool = llvm::LLVMGetValueKind(v) == llvm::LLVMFunctionValueKind;
@@ -410,7 +412,8 @@ fn turned?(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue]) -> bool = (any k 
 
 # Once all is read: the other module's code.
 fn make!(s: ref[held::State]) -> void {
-  unless(llvm::no-module?(s.bridges)) {
+  when(not(llvm::no-module?(s.bridges)) and text::alone?()) { held::fault!(s, text::REFUSED, llvm::LLVMGetFirstFunction(s.bridges)); };
+  unless(llvm::no-module?(s.bridges) or text::alone?()) {
     bind { o = address(s, bridge); } { bind { wrong = text::written(s.bridges, text::triple(s.module), s.cpu, s.features, address(o, file)); } {
       if(len(wrong) > 0, held::fault!(s, wrong, llvm::nothing()), do { object::read!(o); });
     }; };

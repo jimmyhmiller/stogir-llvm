@@ -268,11 +268,23 @@ entry member(d: ref[Debug], of: u32, m: ref[LLVMOpaqueMetadata]) under of : memb
   artificial = flag() when flagged?(m, llvm::LLVMDIFlagArtificial);
   accessibility = some(access(m));
   alignment = some(as[i64](llvm::LLVMDITypeGetAlignInBits(m)) / 8);
-  data-member-location = number(whole-bytes(d, m));
+  data-member-location = number(as[i64](llvm::LLVMDITypeGetOffsetInBits(m)) / 8) when not(of-bits?(m));
+  byte-size = number(unit-bits(d, m) / 8) when of-bits?(m) and d.tree.version < 4;
+  bit-size = number(as[i64](llvm::LLVMDITypeGetSizeInBits(m))) when of-bits?(m);
+  data-bit-offset = number(as[i64](llvm::LLVMDITypeGetOffsetInBits(m))) when of-bits?(m) and d.tree.version >= 4;
+  # Before DWARF 4: in which number of the field's type it is, and how far its top bit is from that number's.
+  bit-offset = number(unit-bits(d, m) - as[i64](llvm::LLVMDITypeGetOffsetInBits(m)) % unit-bits(d, m) - as[i64](llvm::LLVMDITypeGetSizeInBits(m))) when of-bits?(m) and d.tree.version < 4;
+  data-member-location = number(as[i64](llvm::LLVMDITypeGetOffsetInBits(m)) / unit-bits(d, m) * unit-bits(d, m) / 8) when of-bits?(m) and d.tree.version < 4;
   type = refers(type(d, operand(d, m, BASE)));
 }
-fn whole-bytes(d: ref[Debug], m: ref[LLVMOpaqueMetadata]) -> i64 {
-  bind { bits = as[i64](llvm::LLVMDITypeGetOffsetInBits(m)); } { when(bits % 8 != 0) { panic("field of bits in the debugging metadata: {}", md::printed(d.context, m)); }; bits / 8; };
+# Only some bits of what is there.
+fn of-bits?(m: ref[LLVMOpaqueMetadata]) -> bool = flagged?(m, llvm::LLVMDIFlagBitField) or llvm::LLVMDITypeGetOffsetInBits(m) % typed[u64](8) != typed[u64](0);
+# How many bits the type has that the field was written with, under its names.
+fn unit-bits(d: ref[Debug], m: ref[LLVMOpaqueMetadata]) -> i64 {
+  bind { var t = operand(d, m, BASE); } {
+    while(llvm::LLVMDITypeGetSizeInBits(t) == typed[u64](0) and not(md::none?(operand(d, t, BASE)))) { set t = operand(d, t, BASE); };
+    as[i64](llvm::LLVMDITypeGetSizeInBits(t));
+  };
 }
 entry variant(d: ref[Debug], of: u32, m: ref[LLVMOpaqueMetadata]) under of : variant {
   then bind { c = md::operand-value(d.context, m, VARIANT-VALUE); } { when(constant?(c)) { constant!(d, self, dw::AT-discr-value, c, false, wide?(c)); }; };
@@ -812,9 +824,13 @@ fn place-sayings!(d: ref[Debug], symbol: u32, size: i64) -> void {
     };
   };
 }
+fn in-register?(at: i64) -> bool = (at >> 56) == 1;
 fn place-saying!(d: ref[Debug], v: i64, x: Saying, m: Moves, size: i64) -> void { choose {
   x.number? => from-saying!(d, v, x, 0, size, to::KNOWN, p::cast(i64, x.number), 0);
   x.word == held::NO-WORD => do { };
+  # A variable that is in a register all the time has no address to say.
+  x.tracked < 0 and in-register?(to::stack-offset(d.h, x.word)) =>
+    when(x.means.memory and not(x.wide)) { from-saying!(d, v, x, 0, size, to::IN-REGISTER, to::stack-offset(d.h, x.word) & 0xFFFFFFFF, x.means.plus); };
   x.tracked < 0 => bind { at = to::stack-offset(d.h, x.word); } {
     # What has no bytes may be said to be anywhere, and a debugger shows it only if it is.
     when(at != 0 or empty?(d, d.variables[v].node)) { from-saying!(d, v, x, 0, size, if(x.means.memory, to::IN-FRAME, to::FRAME-ADDRESS), at + x.means.plus, 0); };
@@ -1142,14 +1158,13 @@ fn begins!(d: ref[Debug], f: ref[LLVMOpaqueMetadata]) -> void {
 
 # ---------------------------------------------------------------- the unit
 
-const RUST = 0x1C;
 const UNIT-PRODUCER = 1;
 const UNIT-APART = 3;       # the path of the file with the other part
 const UNIT-TYPES = 4;
 const UNIT-KEPT = 5;
 entry compile-unit(d: ref[Debug], u: ref[LLVMOpaqueMetadata], f: ref[LLVMOpaqueMetadata]) under dw::NONE : compile-unit {
   producer = text(text(d, u, UNIT-PRODUCER));
-  language = half(RUST);
+  language = half(md::field(u, d.fields.language));
   name = text(text(d, f, 0));
   then file(d, f);
   comp-dir = text(text(d, f, 1)) when not(dw::apart?(address(d, tree)));

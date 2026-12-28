@@ -14,11 +14,16 @@ use "stogir-llvm.held" as held;
 use "stogir-llvm.llvm" as llvm;
 use "stogir-llvm.object" as object;
 use "stogir-llvm.objects" as objects;
+use "stogir-llvm.section-text" as section-text;
 
 const THREAD-ZEROS = 0x12;
 
 # The object, read before the functions are: what it refers to has to be kept.
-fn read!(s: ref[held::State]) -> void {
+fn read!(s: ref[held::State]) -> void { if(text::alone?(), place-text!(s), read-object!(s)); }
+fn place-text!(s: ref[held::State]) -> void {
+  bind { wrong = section-text::placed!(s.h, text::module-text(s.module)); } { when(len(wrong) > 0) { held::fault!(s, wrong, llvm::nothing()); }; };
+}
+fn read-object!(s: ref[held::State]) -> void {
   bind { o = address(s, embedded); wrong = text::module-assembled(wire::absent(), s.module, text::triple(s.module), s.cpu, s.features, address(o, file)); } {
     if(len(wrong) > 0, held::fault!(s, wrong, llvm::nothing()), unless(len(o.file) == 0) {
       object::read!(o);

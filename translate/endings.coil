@@ -1,0 +1,53 @@
+;;; What a module says is to be called after the program, where the system has no list of it: macOS is told of each
+;;; when the program begins, with C++'s `__cxa_atexit`. So it goes to the list of what is called before the program,
+;;; at the same number, in the order of that list: who is told of last is called first.
+(module stogir-llvm.endings)
+(import "coil.alloc" :use [malloc-allocator])
+(import "coil.arraylist" :use [ArrayList])
+(import "stogir-llvm.llvm" :as llvm)
+
+(defn part [(entry (ptr llvm/LLVMOpaqueValue)) (k i64)] (-> (ptr llvm/LLVMOpaqueValue)) (llvm/LLVMGetAggregateElement entry (cast u32 k)))
+(defn entries! [(m (ptr llvm/LLVMOpaqueModule)) (name (ptr i8)) (all (mut (ArrayList (ptr llvm/LLVMOpaqueValue))))] (-> void)
+  (let [g (llvm/LLVMGetNamedGlobal m name)]
+    (unless (llvm/nothing? g)
+      (let [c (llvm/LLVMGetInitializer g)]
+        (unless (llvm/nothing? c)
+          (for [k (range 0 (cast i64 (llvm/LLVMGetArrayLength2 (llvm/LLVMTypeOf c))))] (push! (mut all) (llvm/LLVMGetAggregateElement c (cast u32 k)))))))))
+(defn declared [(m (ptr llvm/LLVMOpaqueModule)) (name (ptr i8)) (t (ptr llvm/LLVMOpaqueType))] (-> (ptr llvm/LLVMOpaqueValue))
+  (let [f (llvm/LLVMGetNamedFunction m name)] (if (llvm/nothing? f) (llvm/LLVMAddFunction m name t) f)))
+;;; A function that tells of `f`.
+(defn telling [(m (ptr llvm/LLVMOpaqueModule)) (c (ptr llvm/LLVMOpaqueContext)) (f (ptr llvm/LLVMOpaqueValue))] (-> (ptr llvm/LLVMOpaqueValue))
+  (let [address (llvm/LLVMPointerTypeInContext c (: 0 u32)) none (llvm/LLVMVoidTypeInContext c) number (llvm/LLVMIntTypeInContext c (: 32 u32))
+        (mut takes) (ArrayList::new [(ptr llvm/LLVMOpaqueType)] (malloc-allocator)) (mut given) (ArrayList::new [(ptr llvm/LLVMOpaqueValue)] (malloc-allocator))
+        _ (for [k (range 0 3)] (push! (mut takes) address)) t (llvm/LLVMFunctionType number (.data takes) (: 3 u32) (: 0 i32))
+        atexit (declared m c"__cxa_atexit" t) named (llvm/LLVMGetNamedGlobal m c"__dso_handle")
+        here (if (llvm/nothing? named) (llvm/LLVMAddGlobal m (llvm/LLVMIntTypeInContext c (: 8 u32)) c"__dso_handle") named)
+        g (llvm/LLVMAddFunction m c"stogir.tells-of-ending" (llvm/LLVMFunctionType none (.data takes) (: 0 u32) (: 0 i32)))
+        b (llvm/LLVMCreateBuilderInContext c)]
+    (defer (free! (mut takes))) (defer (free! (mut given)))
+    (push! (mut given) f) (push! (mut given) (llvm/LLVMConstNull address)) (push! (mut given) here)
+    (when (llvm/nothing? named) (llvm/LLVMSetVisibility here llvm/LLVMHiddenVisibility))
+    (llvm/LLVMSetLinkage g llvm/LLVMInternalLinkage)
+    (llvm/LLVMPositionBuilderAtEnd b (llvm/LLVMAppendBasicBlockInContext c g c"entry"))
+    (llvm/LLVMBuildCall2 b t atexit (.data given) (: 3 u32) c"")
+    (llvm/LLVMBuildRetVoid b)
+    (llvm/LLVMDisposeBuilder b)
+    g))
+(defn told! [(m (ptr llvm/LLVMOpaqueModule))] (-> void)
+  (let [a (malloc-allocator) c (llvm/LLVMGetModuleContext m) last (llvm/LLVMGetNamedGlobal m c"llvm.global_dtors")
+        (mut all) (ArrayList::new [(ptr llvm/LLVMOpaqueValue)] a) (mut ends) (ArrayList::new [(ptr llvm/LLVMOpaqueValue)] a)]
+    (defer (free! (mut all))) (defer (free! (mut ends)))
+    (entries! m c"llvm.global_dtors" (mut ends))
+    (when (> (len ends) 0)
+      (let [first (llvm/LLVMGetNamedGlobal m c"llvm.global_ctors") kind (llvm/LLVMTypeOf (get ends 0))]
+        (entries! m c"llvm.global_ctors" (mut all))
+        (for [x ends]
+          (let [(mut parts) (ArrayList::new [(ptr llvm/LLVMOpaqueValue)] a)]
+            (defer (free! (mut parts)))
+            (push! (mut parts) (part x 0)) (push! (mut parts) (telling m c (part x 1))) (push! (mut parts) (part x 2))
+            (push! (mut all) (llvm/LLVMConstStructInContext c (.data parts) (: 3 u32) (: 0 i32)))))
+        (unless (llvm/nothing? first) (llvm/LLVMDeleteGlobal first))
+        (let [g (llvm/LLVMAddGlobal m (llvm/LLVMArrayType2 kind (cast u64 (len all))) c"llvm.global_ctors")]
+          (llvm/LLVMSetLinkage g llvm/LLVMAppendingLinkage)
+          (llvm/LLVMSetInitializer g (llvm/LLVMConstArray2 kind (.data all) (cast u64 (len all)))))))
+    (unless (llvm/nothing? last) (llvm/LLVMDeleteGlobal last))))

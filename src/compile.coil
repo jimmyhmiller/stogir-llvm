@@ -12,6 +12,7 @@
 (import "stogir-llvm.bridge" :as to)
 (import "stogir-llvm.copies" :as copies)
 (import "stogir-llvm.debug" :as debug)
+(import "stogir-llvm.endings" :as endings)
 (import "stogir-llvm.foreign" :as foreign)
 (import "stogir-llvm.held" :as held)
 (import "stogir-llvm.jumps" :as jumps)
@@ -121,6 +122,15 @@
 ;;; Changes `m`: it is not to be used after but to dispose of it. The bytes are
 ;;; malloc's and the caller's.
 (defn compile! [(m (ptr llvm/LLVMOpaqueModule)) (o Options)] (-> Object)
+  (when (or (apple? (assembler/triple m)) (and (= (assembler/triple m) "") (apple? (str/from-cstr (LLVMGetDefaultTargetTriple))))) (endings/told! m))
+  (finished! m o (fnptr-of as-object) (primitive/cast (ptr u8) 0)))
+(defn as-object :cc (cc/NativeCc::C) [(unit u64) (_context (ptr u8)) (out (ptr Object))] (-> void)
+  (let [n (cast i64 (to/object unit)) bytes (primitive/cast (ptr u8) (malloc (cast isize (max 1 n))))]
+    (memcpy (primitive/cast (ptr i8) bytes) (primitive/cast (ptr i8) (to/bytes unit)) (cast isize n))
+    (primitive/store! out (Object :bytes bytes :size n :error ""))))
+;;; The same up to where all code and data has its place in a unit, which is `finish`'s then, with `context`,
+;;; and is gone after it.
+(defn finished! [(m (ptr llvm/LLVMOpaqueModule)) (o Options) (finish (fnptr (cc/NativeCc::C) [u64 (ptr u8) (ptr Object)] void)) (context (ptr u8))] (-> Object)
   (let [a (malloc-allocator)
         asked (.level o)
         size (cond (= asked #\s) 1 (= asked #\z) 2 :else 0)
@@ -168,7 +178,6 @@
               (module-pass/import! (mut s) (mut d))
               (if (> (len (.faults s)) 0)
                   (failed (refusal (mut s)))
-                  (let [n (cast i64 (module-pass/compile! (mut s) (mut d)))
-                        bytes (primitive/cast (ptr u8) (malloc (cast isize (max 1 n))))]
-                    (memcpy (primitive/cast (ptr i8) bytes) (primitive/cast (ptr i8) (to/bytes unit)) (cast isize n))
-                    (Object :bytes bytes :size n :error "")))))))))
+                  (do (module-pass/place! (mut s) (mut d))
+                      (if (> (len (.faults s)) 0) (failed (refusal (mut s)))
+                          (let [(mut made) (failed "")] (finish unit context (mut made)) made))))))))))

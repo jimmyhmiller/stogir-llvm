@@ -26,15 +26,26 @@ fn not-said?(s: ref[held::State], name: String) -> bool {
   bind { k = number!(s, name, false); } { bind { f = element(address(s, named-features), k); } { not(f.always or f.here); }; };
 }
 
+# What `cpu` and `said` have is what is asked of from here on.
+fn turn!(s: ref[held::State], cpu: String, said: String) -> void {
+  # What the program says, its functions say as well: those are not asked for.
+  when(len(s.named-features) == 0) {
+    read!(s, s.cpu, s.features, true);
+    for k in range(0, len(s.named-features)) { bind { x = element(address(s, named-features), k); } { set x.always = x.here; }; };
+  };
+  when(not(said == s.said-features and cpu == s.said-cpu)) { read!(s, cpu, said, false); };
+}
+# Whether the function `f` has `name`, whichever is being read.
+fn has-of?(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue], name: String) -> bool {
+  bind { cpu = s.said-cpu; said = s.said-features; } {
+    turn!(s, llvm::text-of(f, "target-cpu"), llvm::text-of(f, "target-features"));
+    bind { has = not(not-said?(s, name)); } { turn!(s, cpu, said); has; };
+  };
+}
 # What the function `f` is of, before its body is read.
 fn begin!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue]) -> void {
   bind { said = llvm::text-of(f, "target-features"); cpu = llvm::text-of(f, "target-cpu"); } {
-    # What the program says, its functions say as well: those are not asked for.
-    when(len(s.named-features) == 0) {
-      read!(s, s.cpu, s.features, true);
-      for k in range(0, len(s.named-features)) { bind { x = element(address(s, named-features), k); } { set x.always = x.here; }; };
-    };
-    when(not(said == s.said-features and cpu == s.said-cpu)) { read!(s, cpu, said, false); };
+    turn!(s, cpu, said);
     bind { var low = typed[u64](0); var high = typed[u64](0); } {
       for k in range(0, len(s.named-features)) {
         bind { x = element(address(s, named-features), k); } {

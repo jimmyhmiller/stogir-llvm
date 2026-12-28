@@ -169,3 +169,6 @@ given instruction(code: number): nothing in stogir-llvm.machine
 rule [o C in isb 0xD50330DF, dmb 0xD50330BF, dsb 0xD503309F] : o(const k) => instruction(C | (k << 8))
 rule hint(const k)                                         => instruction(0xD503201F | (k << 5))
 rule debugtrap()                                           => instruction(0xD43E0000)
+given machine-code(n: node, code: name, in: name, out: name): value in stogir-llvm.machine
+# (The counter that programs may read: `mrs x0, CNTVCT_EL0`.)
+rule readcyclecounter()                                    => machine-code(node, "40 E0 3B D5", "", "x0")

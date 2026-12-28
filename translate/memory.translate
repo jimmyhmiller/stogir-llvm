@@ -98,10 +98,13 @@ rule va-arg(list)                                          => next-unnamed(list,
 # are, is what is said of an object nothing is known of.
 rule is-constant(const _)                                  => 1
 rule is-constant(_)                                        => 0
+# (Neither machine has one, and LLVM says so.)
+rule readsteadycounter()                                   => 0
 rule objectsize(_, const least, _, _)                      => if least == 1 then 0 else -1
 # A frame begins with the address of its caller's, and beside it is where to return.
 given frame-of(level: number): word in stogir-llvm.memory
 rule frame-address(const level)                            => frame-of(level)
+rule return-address-place()                               => ADD(frame-of(0), 8)
 rule return-address(const level)                           => LOAD:I64(frame-of(level), 8, 8)
 
 # Parts of records and arrays.

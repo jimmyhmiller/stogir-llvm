@@ -7,13 +7,18 @@
 (import "coil.hashmap" :use [HashMap])
 (import "coil.primitive" :as primitive)
 (import "coil.string" :as str)
+(import "coil.atomic" :as atomic)
+(import "coil.var" :use [var-static])
+(import "native-backend.inline-asm" :as inline-asm)
+(import "native-backend.rt.assembler" :as own)
+(import "native-backend.target" :as target)
 (import "stogir-llvm.builder-wire" :as wire)
 (import "stogir-llvm.llvm" :as llvm)
 (cimport "llvm-c/Core.h" :use [
   LLVMContextCreate LLVMContextDispose LLVMContextSetDiagnosticHandler LLVMGetDiagInfoDescription LLVMGetDiagInfoSeverity LLVMDSError
   LLVMModuleCreateWithNameInContext LLVMDisposeModule LLVMSetTarget LLVMSetModuleInlineAsm2 LLVMGetTarget LLVMDisposeMessage
   LLVMCreateMemoryBufferWithMemoryRangeCopy LLVMGetBufferStart LLVMGetBufferSize LLVMDisposeMemoryBuffer
-  LLVMGetInlineAsmAsmString LLVMGetInlineAsmConstraintString LLVMGetInlineAsmCanUnwind LLVMGetInlineAsmDialect LLVMInlineAsmDialectATT LLVMAppendModuleInlineAsm LLVMGetModuleContext
+  LLVMGetInlineAsmAsmString LLVMGetInlineAsmConstraintString LLVMGetInlineAsmCanUnwind LLVMGetInlineAsmDialect LLVMInlineAsmDialectATT LLVMGetModuleInlineAsm LLVMAppendModuleInlineAsm LLVMGetModuleContext
   LLVMGetCallBrDefaultDest LLVMGetCallBrNumIndirectDests LLVMGetCallBrIndirectDest])
 (cimport "llvm-c/Analysis.h" :use [LLVMVerifyModule LLVMReturnStatusAction])
 (cimport "llvm-c/IRReader.h" :use [LLVMParseIRInContext])
@@ -97,6 +102,30 @@
       (set! (.wrong c) true)
       (set! (.text c) (llvm/taken (LLVMGetDiagInfoDescription info))))))
 
+;;; Whether this is under the backend's own LLVM interface (its llvmc/), which has no
+;;; code generator but this. Then assembly is assembled by the backend's, and what is
+;;; asked of LLVM's code generator in any other way is refused.
+(def alone-cell (var-static i64 0))
+(defn alone! [] (-> void) (atomic/store (.cell alone-cell) 1) (do))
+(defn alone? [] (-> bool) (!= (atomic/read (.cell alone-cell)) 0))
+(const REFUSED "what only LLVM's own code generator has")
+
+;;; `text` as machine code in `code`, by the backend's assembler; where in it the
+;;; address of a symbol is to be, how (`native.asm`), and by which name. Or what is wrong.
+(defn assemble-alone [(text String) (triple String) (code (mut (ArrayList u8)))
+                      (at (mut (ArrayList u32))) (kinds (mut (ArrayList u32))) (names (mut (ArrayList String)))] (-> String)
+  (let [(mut s) (own/assembler (malloc-allocator) (inline-asm/table target/TRIPLE) (if (contains? triple "-apple-") "macho" "elf"))]
+    (own/assemble! (mut s) text 0)
+    (if (!= (.problem s) "") (.problem s)
+        (do
+          (for [b (.code s)] (push! (mut code) b))
+          (for [x (.fixes s)]
+            (push! (mut at) (cast u32 (.at x)))
+            ; What is added is in the high bits of a number of the format's own, else in the code.
+            (push! (mut kinds) (cast u32 (if (>= (.kind x) 1024) (| (.kind x) (<< (& (.plus x) 0xFFFFF) 12)) (.kind x))))
+            (push! (mut names) (copied (.name x))))
+          ""))))
+
 ;;; `text` for `triple`, with what the machine `cpu` has and `features` say, as
 ;;; an object file added to `out`. Nothing, or what is wrong with it.
 (defn assemble [(src Origin) (text String) (triple String) (cpu String) (features String) (out (mut (ArrayList u8)))] (-> String)
@@ -169,6 +198,9 @@
     (when (= place (- LONGEST 1)) (panic "where LLVM keeps a module's assembly is not known"))
     (LLVMDisposeModule m)
     place))
+;;; A module's own assembly as it is written.
+(defn module-text [(of (ptr llvm/LLVMOpaqueModule))] (-> String)
+  (let [(mut size) (: 0 u64) p (LLVMGetModuleInlineAsm (primitive/claim (ptr LLVMOpaqueModule) of) (mut size))] (text-in p size)))
 ;;; The object file of module `of`'s assembly added to `out`, which gets nothing if
 ;;; there is none; and what is wrong with it, or nothing.
 (defn module-assembled [(direct (ptr wire/View)) (of (ptr llvm/LLVMOpaqueModule)) (triple String) (cpu String) (features String) (out (mut (ArrayList u8)))] (-> String)

@@ -219,8 +219,11 @@ op sideeffect "llvm.sideeffect" () : nothing
 op trap "llvm.trap" () : nothing
 op debugtrap "llvm.debugtrap" () : nothing
 op return-address "llvm.returnaddress" (level)
+op return-address-place "llvm.addressofreturnaddress" ()
 op frame-address "llvm.frameaddress" (level)
 op donothing "llvm.donothing" () : nothing
+op readcyclecounter "llvm.readcyclecounter" ()
+op readsteadycounter "llvm.readsteadycounter" ()
 op clear-cache "llvm.clear_cache" (from, to) : nothing
 op arithmetic-fence "llvm.arithmetic.fence" (x) : x
 

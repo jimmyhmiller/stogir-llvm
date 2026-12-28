@@ -90,6 +90,8 @@ given widened(x: value, t: type, sign: test): value in stogir-llvm.wide
 given shifted(x: value, n: value, how: number): value in stogir-llvm.wide
 given summed(x: value, y: value, less: number): value in stogir-llvm.wide
 given multiplied(x: value, y: value): value in stogir-llvm.wide
+# `how`: 1 for what is left over, 2 for numbers with a sign.
+given divided(x: value, y: value, how: number): value in stogir-llvm.wide
 given below(x: value, y: value, signed: test): word in stogir-llvm.wide
 given differing(x: value, y: value): word in stogir-llvm.wide
 rule trunc(x) when wide(x)                                 => truncated(x, out)
@@ -101,11 +103,13 @@ rule ashr(x, n) when wide                                  => shifted(x, n, 2)
 rule add(x, y) when wide                                   => summed(x, y, 0)
 rule sub(x, y) when wide                                   => summed(x, y, 1)
 rule mul(x, y) when wide                                   => multiplied(x, y)
+rule [o N in udiv 0, urem 1, sdiv 2, srem 3] : o(x, y) when wide => divided(x, y, N)
 rule icmp(x, y) when wide(x) and predicate == eq           => ICMP(differing(x, y), 0, 0)
 rule icmp(x, y) when wide(x) and predicate == ne           => ICMP(differing(x, y), 0, 1)
 rule icmp(x, y) when wide(x) and (predicate == ult or predicate == slt) => below(x, y, predicate == slt)
 rule icmp(x, y) when wide(x) and (predicate == ugt or predicate == sgt) => below(y, x, predicate == sgt)
-rule icmp(x, y) when wide(x)                               => XOR(below(y, x, signed-order(predicate)), 1)
+rule icmp(x, y) when wide(x) and (predicate == uge or predicate == sge) => XOR(below(x, y, predicate == sge), 1)
+rule icmp(x, y) when wide(x) and (predicate == ule or predicate == sle) => XOR(below(y, x, predicate == sle), 1)
 
 # Bits counted, turned round and moved past the end, in terms of two halves.
 form low-half(x: value, h: number): value                         => trunc:int(h)(x)

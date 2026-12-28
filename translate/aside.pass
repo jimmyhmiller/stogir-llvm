@@ -139,7 +139,8 @@ fn declaration(i: ref[Site]) -> String {
 
 # All of them as one module, once every function was read.
 fn make!(s: ref[held::State]) -> void {
-  when(len(s.asides) > 0) {
+  when(len(s.asides) > 0 and text::alone?()) { for k in range(0, len(s.asides)) { held::fault!(s, s.asides[k].declaration, llvm::nothing()); }; };
+  when(len(s.asides) > 0 and not(text::alone?())) {
     bind { var out = list[u8]; o = address(s, aside); } {
       text::add!(borrow(out), "target datalayout = \""); text::add!(borrow(out), llvm::layout-text(s.module));
       text::add!(borrow(out), "\"\ntarget triple = \""); text::add!(borrow(out), text::triple(s.module)); text::add!(borrow(out), "\"\n");

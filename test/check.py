@@ -425,6 +425,33 @@ def in_place(level):
     assert placed == (["quad", "twice", "twice"] if level == "0" else ["quad", "twice"]), placed
 
 
+def fields_of_bits():
+    """What a debugger is told of fields that are some of a word's bits is what clang tells it."""
+    name = folder / "bits"
+    (folder / "bits.c").write_text("""struct Flags { char kind; unsigned a : 3; unsigned b : 9; unsigned c : 20; long long far : 40; _Bool on : 1; int end; };
+int look(struct Flags *f) { return f->a + f->b + (int)f->c + f->on; }\n""")
+    run(clang, "-g", "-O1", "-fno-stack-protector", "-c", f"{name}.c", "-o", f"{name}.want.o")
+    run(clang, "-g", "-O0", "-fno-stack-protector", "-emit-llvm", "-c", f"{name}.c", "-o", f"{name}.bc")
+    run(tool, f"{name}.bc", "-o", f"{name}.o")
+    told = [[int(n, 0) for n in re.findall(r"DW_AT_(?:bit_size|data_bit_offset|byte_size)\s+\((\w+)\)", run(llvm / "llvm-dwarfdump", x))] for x in (f"{name}.o", f"{name}.want.o")]
+    assert len(told[0]) > 10 and sorted(told[0]) == sorted(told[1]), told
+
+
+def endings():
+    """What a module says is to be called after the program is, last first, and what comes before it is called first."""
+    name = folder / "endings"
+    lists = "\n".join(f"@llvm.global_{which} = appending global [{len(all)} x {{ i32, ptr, ptr }}] [" + ", ".join(
+        f"{{ i32, ptr, ptr }} {{ i32 {number}, ptr @{f}, ptr null }}" for number, f in all) + "]"
+        for which, all in (("ctors", [(65535, "a")]), ("dtors", [(65535, "b"), (65535, "c"), (101, "d")])))
+    texts = "\n".join(f'@text.{x} = private constant [2 x i8] c"{x}\\00"' for x in "abcdm")
+    calls = "\n".join(f"define internal void @{x}() {{\n %r = call i32 @puts(ptr @text.{x})\n ret void\n}}" for x in "abcd")
+    Path(f"{name}.ll").write_text(f"{lists}\n{texts}\ndeclare i32 @puts(ptr)\n{calls}\ndefine i32 @main() {{\n %r = call i32 @puts(ptr @text.m)\n ret i32 0\n}}\n")
+    run(tool, f"{name}.ll", "-o", f"{name}.o")
+    run(clang, f"{name}.o", "-o", f"{name}.got")
+    run(clang, "-w", f"{name}.ll", "-o", f"{name}.want")
+    assert run(f"{name}.got") == run(f"{name}.want") == "a\nm\nc\nb\nd\n", run(f"{name}.got") + run(f"{name}.want")
+
+
 def lanes_moved():
     """Bytes are shifted a half, a quarter and an eighth of the way, each by a bit of the count, and by a count that turns out to be known at once; and the rest that AVX2 has one instruction for."""
     name = folder / "lanes-moved"
@@ -731,6 +758,8 @@ jobs = {"library": (library,),
         **({} if arm else {"lanes shifted and chosen": (lanes_moved,)}),
         "a lane of a constant": (constant_lanes,),
         **{f"put in the place of its calls -O{level}": (in_place, level) for level in "01"},
+        "what a debugger is told of fields of bits": (fields_of_bits,),
+        "what is called before and after a program": (endings,),
         "a call that gives a short integer returned": (called_last,),
         "what is promised of what is made a number of": (frozen,),
         "what was read through is not null": (read_first, "", False),

@@ -45,7 +45,7 @@ fn calls(s: ref[held::State], first: bool, number: i64, grouped: bool) -> i64 {
     flags = objects::LOADED | objects::WRITABLE | if(first, objects::FIRST-CALLS, objects::LAST-CALLS);
   } {
     choose {
-      not(to::elf?(s.h)) => section(s, "__DATA", "__mod_init_func", 9);
+      not(to::elf?(s.h)) => if(first, section(s, "__DATA", "__mod_init_func", 9), section(s, "__DATA", "__mod_term_func", 10));
       grouped => to::section(s.h, llvm::kept-name(""), llvm::kept-name(name), as[u32](flags));
       else => section(s, "", name, flags);
     };

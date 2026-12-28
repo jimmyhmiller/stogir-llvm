@@ -25,7 +25,7 @@ rule x86-lddqu(_)                       => registers-loaded(node, 1)
 
 # ---- of general registers
 rule xgetbv(_)                          => machine-code(node, "0F 01 D0 48 C1 E2 20 48 09 D0", "cx", "ax dx")
-rule rdtsc()                            => machine-code(node, "0F 31 48 C1 E2 20 48 09 D0", "", "ax dx")
+rule [o in rdtsc, readcyclecounter] : o() => machine-code(node, "0F 31 48 C1 E2 20 48 09 D0", "", "ax dx")
 rule rdtscp()                           => machine-code(node, "0F 01 F9 48 C1 E2 20 48 09 D0", "", "ax cx dx")
 rule [o C in rdrand-16 "66 0F C7 F0 0F 92 C1 0F B6 C9 0F B7 C0", rdrand-32 "0F C7 F0 0F 92 C1 0F B6 C9", rdrand-64 "48 0F C7 F0 0F 92 C1 0F B6 C9",
       rdseed-16 "66 0F C7 F8 0F 92 C1 0F B6 C9 0F B7 C0", rdseed-32 "0F C7 F8 0F 92 C1 0F B6 C9", rdseed-64 "48 0F C7 F8 0F 92 C1 0F B6 C9"] : o() =>

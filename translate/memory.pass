@@ -91,6 +91,8 @@ fn stored(s: ref[held::State], p: u32, x: held::Held, volatile: i64) -> void { w
 fn write!(s: ref[held::State], p: u32, at: i64, x: held::Held, volatile: i64) -> void {
   bind { t = x.type; k = held::kind(s, t); w = held::width(s, t); n = held::memory-bytes(s, t); } {
     choose {
+      # What has nothing in it.
+      held::words(s, t) == 0 => do { };
       k == held::K-RECORD or k == held::K-ARRAY =>
         for i in range(0, held::field-count(s, t)) {
           bind { f = held::field-of(s, t, i); } { write!(s, p, at + f.offset, held::within(s, x, f.type, f.word), volatile); };
