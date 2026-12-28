@@ -1,0 +1,134 @@
+;;; What the intrinsics take and give, by name. LLVMIntrinsicGetType is asked for one's type, with the types that it is
+;;; for. One that is not here is an error that says so: a type that is made up would be code that is wrong.
+;;; (test/llvmc/alike/intrinsics.c prints what is said of each, and LLVM's own library has to say the same.)
+(module stogir-llvm.llvmc.intrinsics)
+(import "coil.alloc" :use [malloc-allocator])
+(import "coil.arraylist" :use [ArrayList])
+(import "coil.primitive" :as p)
+(import "stogir-llvm.llvmc.enums" :as e)
+(import "stogir-llvm.llvmc.ir" :as ir :use [Context Type])
+
+;;; Types, with a space between them: `0` to `3` are those that it is for, by number. Of the first, `e0` is a lane, `m0` a
+;;; bit for each lane, `n0` lanes half as wide, `o0` a record of it and `m0`. `v` is nothing and `p` an address;
+;;; numbers are as LLVM has them, `i32` and `f32`, and vectors as `v4i32`.
+(defstruct Row [(names String) (gives String) (takes String)])
+(const ROWS [
+  (Row :names "bswap bitreverse ctpop sqrt fabs sin cos tan asin acos atan sinh cosh tanh exp exp2 exp10 log log2 log10 floor ceil trunc round roundeven rint nearbyint canonicalize arithmetic.fence ssa.copy" :gives "0" :takes "0")
+  (Row :names "abs ctlz cttz" :gives "0" :takes "0 i1")
+  (Row :names "smax smin umax umin sadd.sat uadd.sat ssub.sat usub.sat sshl.sat ushl.sat minnum maxnum minimum maximum minimumnum maximumnum copysign pow atan2 expect" :gives "0" :takes "0 0")
+  (Row :names "expect.with.probability" :gives "0" :takes "0 0 f64")
+  (Row :names "fma fmuladd fshl fshr" :gives "0" :takes "0 0 0")
+  (Row :names "smul.fix umul.fix smul.fix.sat umul.fix.sat sdiv.fix udiv.fix sdiv.fix.sat udiv.fix.sat" :gives "0" :takes "0 0 i32")
+  (Row :names "powi ldexp" :gives "0" :takes "0 1")
+  (Row :names "sadd.with.overflow uadd.with.overflow ssub.with.overflow usub.with.overflow smul.with.overflow umul.with.overflow" :gives "o0" :takes "0 0")
+  (Row :names "fptosi.sat fptoui.sat lrint llrint lround llround" :gives "0" :takes "1")
+  (Row :names "is.constant" :gives "i1" :takes "0")
+  (Row :names "vector.reduce.add vector.reduce.mul vector.reduce.and vector.reduce.or vector.reduce.xor vector.reduce.smax vector.reduce.smin vector.reduce.umax vector.reduce.umin vector.reduce.fmax vector.reduce.fmin vector.reduce.fmaximum vector.reduce.fminimum" :gives "e0" :takes "0")
+  (Row :names "vector.reduce.fadd vector.reduce.fmul" :gives "e0" :takes "e0 0")
+  (Row :names "masked.load masked.expandload" :gives "0" :takes "1 m0 0")
+  (Row :names "masked.gather" :gives "0" :takes "1 m0 0")
+  (Row :names "masked.store masked.scatter masked.compressstore" :gives "v" :takes "0 1 m0")
+  (Row :names "memcpy memmove memcpy.inline" :gives "v" :takes "0 1 2 i1")
+  (Row :names "memset memset.inline" :gives "v" :takes "0 i8 1 i1")
+  (Row :names "lifetime.start lifetime.end stackrestore va_start va_end" :gives "v" :takes "0")
+  (Row :names "va_copy" :gives "v" :takes "0 0")
+  (Row :names "stacksave addressofreturnaddress" :gives "0" :takes "")
+  (Row :names "frameaddress returnaddress" :gives "0" :takes "i32")
+  (Row :names "prefetch" :gives "v" :takes "0 i32 i32 i32")
+  (Row :names "threadlocal.address launder.invariant.group strip.invariant.group" :gives "0" :takes "0")
+  (Row :names "ptrmask" :gives "0" :takes "0 1")
+  (Row :names "objectsize" :gives "0" :takes "1 i1 i1 i1")
+  (Row :names "eh.typeid.for" :gives "i32" :takes "0")
+  (Row :names "trap debugtrap donothing sideeffect" :gives "v" :takes "")
+  (Row :names "assume" :gives "v" :takes "i1")
+  (Row :names "readcyclecounter readsteadycounter" :gives "i64" :takes "")
+  (Row :names "aarch64.neon.tbl1" :gives "0" :takes "v16i8 0")
+  (Row :names "aarch64.neon.tbl2" :gives "0" :takes "v16i8 v16i8 0")
+  (Row :names "aarch64.neon.tbl3" :gives "0" :takes "v16i8 v16i8 v16i8 0")
+  (Row :names "aarch64.neon.tbl4" :gives "0" :takes "v16i8 v16i8 v16i8 v16i8 0")
+  (Row :names "aarch64.neon.udot aarch64.neon.sdot" :gives "0" :takes "0 1 1")
+  (Row :names "aarch64.neon.uaddlp aarch64.neon.saddlp" :gives "0" :takes "1")
+  (Row :names "aarch64.neon.pmull" :gives "0" :takes "n0 n0")
+  (Row :names "aarch64.neon.pmull64" :gives "v16i8" :takes "i64 i64")
+  (Row :names "aarch64.crc32b aarch64.crc32h aarch64.crc32w aarch64.crc32cb aarch64.crc32ch aarch64.crc32cw" :gives "i32" :takes "i32 i32")
+  (Row :names "aarch64.crc32x aarch64.crc32cx" :gives "i32" :takes "i32 i64")
+  (Row :names "aarch64.crypto.aese aarch64.crypto.aesd" :gives "v16i8" :takes "v16i8 v16i8")
+  (Row :names "aarch64.crypto.aesmc aarch64.crypto.aesimc" :gives "v16i8" :takes "v16i8")
+  (Row :names "aarch64.crypto.sha1h" :gives "i32" :takes "i32")
+  (Row :names "aarch64.crypto.sha1c aarch64.crypto.sha1p aarch64.crypto.sha1m" :gives "v4i32" :takes "v4i32 i32 v4i32")
+  (Row :names "aarch64.crypto.sha1su0 aarch64.crypto.sha256h aarch64.crypto.sha256h2 aarch64.crypto.sha256su1" :gives "v4i32" :takes "v4i32 v4i32 v4i32")
+  (Row :names "aarch64.crypto.sha1su1 aarch64.crypto.sha256su0" :gives "v4i32" :takes "v4i32 v4i32")
+  (Row :names "aarch64.crypto.sha512h aarch64.crypto.sha512h2 aarch64.crypto.sha512su1" :gives "v2i64" :takes "v2i64 v2i64 v2i64")
+  (Row :names "aarch64.crypto.sha512su0" :gives "v2i64" :takes "v2i64 v2i64")
+  (Row :names "arm.neon.vtbl1" :gives "v8i8" :takes "v8i8 v8i8")
+  (Row :names "arm.neon.vtbl2" :gives "v8i8" :takes "v8i8 v8i8 v8i8")
+  (Row :names "arm.neon.vtbl3" :gives "v8i8" :takes "v8i8 v8i8 v8i8 v8i8")
+  (Row :names "arm.neon.vtbl4" :gives "v8i8" :takes "v8i8 v8i8 v8i8 v8i8 v8i8")
+  (Row :names "x86.sse.rcp.ps x86.sse.rsqrt.ps" :gives "v4f32" :takes "v4f32")
+  (Row :names "x86.avx.rcp.ps.256 x86.avx.rsqrt.ps.256" :gives "v8f32" :takes "v8f32")
+  (Row :names "x86.avx512.rcp14.ps.512 x86.avx512.rsqrt14.ps.512" :gives "v16f32" :takes "v16f32 v16f32 i16")
+  (Row :names "x86.ssse3.pshuf.b.128" :gives "v16i8" :takes "v16i8 v16i8")
+  (Row :names "x86.avx2.pshuf.b" :gives "v32i8" :takes "v32i8 v32i8")
+  (Row :names "x86.avx512.pshuf.b.512" :gives "v64i8" :takes "v64i8 v64i8")
+  (Row :names "x86.pclmulqdq" :gives "v2i64" :takes "v2i64 v2i64 i8")
+  (Row :names "x86.pclmulqdq.256" :gives "v4i64" :takes "v4i64 v4i64 i8")
+  (Row :names "x86.pclmulqdq.512" :gives "v8i64" :takes "v8i64 v8i64 i8")
+  (Row :names "wasm.memory.size" :gives "0" :takes "i32")
+  (Row :names "wasm.memory.grow" :gives "0" :takes "i32 0")
+  (Row :names "wasm.memory.atomic.notify" :gives "i32" :takes "p i32")
+  (Row :names "wasm.memory.atomic.wait32" :gives "i32" :takes "p i32 i64")
+  (Row :names "wasm.swizzle" :gives "v16i8" :takes "v16i8 v16i8")])
+
+(defn row-of [(name String)] (-> i64)
+  (block :found
+    (when (starts-with? name "llvm.")
+      (let [short (sub name 5 (len name))]
+        (for [i (range 0 (len ROWS))]
+          (for [one (split (.names (get ROWS i)) " ")] (when (= one short) (return-from :found i))))))
+    -1))
+(defn row [(name String)] (-> Row)
+  (let [i (row-of name)]
+    (when (< i 0) (panic "llvmc: the type of the intrinsic '{}' is not in llvmc/intrinsics.coil" name))
+    (get ROWS i)))
+
+(defn number-of [(text String)] (-> u32)
+  (let [(mut n) (: 0 u32)] (for [b (cast (slice u8) text)] (set! n (+ (* n (: 10 u32)) (cast u32 (- b #\0))))) n))
+(defn digit? [(b u8)] (-> bool) (and (>= b #\0) (<= b #\9)))
+;;; The number of the type that WORD is about, or -1.
+(defn about [(word String)] (-> i64)
+  (cond (and (= (len word) 1) (digit? (get word 0))) (cast i64 (- (get word 0) #\0))
+        (and (= (len word) 2) (= (get word 1) #\0)) 0
+        :else -1))
+(defn overloaded? [(name String)] (-> bool)
+  (let [r (row name) (mut so) (>= (about (.gives r)) 0)]
+    (for [w (split (.takes r) " ")] (when (>= (about w) 0) (set! so true)))
+    so))
+
+(defn bits-like [(c (ptr Context)) (t (ptr Type))] (-> (ptr Type))
+  (let [bit (ir/int-type c (: 1 u32))]
+    (if (= (.kind t) e/TK-VECTOR) (ir/vector-type bit (cast u32 (.count t)) false) bit)))
+(defn type-of [(c (ptr Context)) (name String) (word String) (given (slice (ptr Type)))] (-> (ptr Type))
+  (let [k (about word) first (get word 0)]
+    (when (>= k (len given)) (panic "llvmc: the intrinsic '{}' is for {} types or more, and {} were given" name (+ k 1) (len given)))
+    (if (>= k 0)
+        (let [t (get given k) lane (if (= (.kind t) e/TK-VECTOR) (.elem t) t)]
+          (cond (= (len word) 1) t
+                (= first #\e) lane
+                (= first #\m) (bits-like c t)
+                (= first #\n) (ir/vector-type (ir/int-type c (/ (.bitwidth lane) (: 2 u32))) (cast u32 (.count t)) false)
+                :else (let [(mut fields) [t (bits-like c t)]] (ir/struct-type c (p/index (mut fields) 0) (: 2 u32) false))))
+        (cond (= word "v") (.void-ty c)
+              (= word "p") (ir/ptr-type c (: 0 u32))
+              (= word "f32") (.float-ty c)
+              (= word "f64") (.double-ty c)
+              (= first #\i) (ir/int-type c (number-of (sub word 1 (len word))))
+              :else
+                (let [(mut at) 1]
+                  (while (digit? (get word at)) (set! at (+ at 1)))
+                  (ir/vector-type (type-of c name (sub word at (len word)) given) (number-of (sub word 1 at)) false))))))
+
+(defn type-for [(c (ptr Context)) (name String) (given (slice (ptr Type)))] (-> (ptr Type))
+  (let [r (row name) (mut takes) (ArrayList::new [(ptr Type)] (malloc-allocator))]
+    (defer (free! (mut takes)))
+    (for [w (split (.takes r) " ")] (when (> (len w) 0) (push! (mut takes) (type-of c name w given))))
+    (ir/fn-type (type-of c name (.gives r) given) (data (slice takes)) (cast u32 (len takes)) false)))

@@ -14,6 +14,10 @@ LLVM is used to read the IR and to assemble inline assembly. It has to be versio
 or newer, and at least as new as the one that wrote the bitcode. Bitcode that Zig
 writes itself (`-femit-llvm-bc`, `--verbose-llvm-bc`) is taken as it is.
 
+A compiler that is linked with LLVM's own library can have Stogir's instead, with no
+change to it: [src/llvmc](src/llvmc/README.md) is the LLVM C API written in Coil, on the
+same rules, for ahead-of-time and in-process use. `python3 tools/llvmc.py` makes it.
+
 As a library, [stogir_llvm.h](include/stogir_llvm.h) takes a module or its bytes
 and gives the bytes of an object file.
 

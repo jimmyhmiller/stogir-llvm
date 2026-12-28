@@ -1,0 +1,4 @@
+;;; LLVM's C interface with the rules of translate/ behind it, and none of LLVM (README: llvmc).
+(module stogir-llvm.shared)
+(import "stogir-llvm.llvmc.lib" :as lib)
+(import "stogir-llvm.library" :as library)

@@ -1,0 +1,9 @@
+;;; Top-level entry point for building libstogir_llvm_c (.a / .dylib / .so).
+;;; Imports every LLVM-C API export module so all LLVM* C symbols are linked.
+(module stogir-llvm.llvmc.lib)
+(import "stogir-llvm.llvmc.api_core" :as core)
+(import "stogir-llvm.llvmc.api_builder" :as builder)
+(import "stogir-llvm.llvmc.api_target" :as target)
+(import "stogir-llvm.llvmc.api_jit" :as jit)
+(import "stogir-llvm.llvmc.api_debug" :as dbg)
+(import "stogir-llvm.llvmc.api_compat" :as compat)

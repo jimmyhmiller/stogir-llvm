@@ -1,0 +1,482 @@
+;;; Debugging metadata: what a program says of its source with LLVM's DIBuilder. A node has its parts where LLVM has
+;;; them (the operands that LLVMGetOperand gives), as the translation into DWARF counts on; what is no node is in fields.
+(module stogir-llvm.llvmc.api_debug)
+(import "coil.alloc" :as alloc :use [box! malloc-allocator])
+(import "coil.arraylist" :use [ArrayList])
+(import "coil.primitive" :as p)
+(import "coil.hashmap" :use [HashMap])
+(import "stogir-llvm.llvmc.api_core" :as core)
+(import "stogir-llvm.llvmc.debug-nodes" :use *)
+(import "stogir-llvm.llvmc.enums" :as e)
+(import "stogir-llvm.llvmc.ir" :as ir :use [BasicBlock Context DIBuilder DebugRecord MDAttachment Metadata Module Value])
+
+;; ---- making nodes
+
+(defn node [(c (ptr Context)) (class i32) (tag u32) (parts i64)] (-> (ptr Metadata))
+  (let [a (.a c) md (box! a Metadata (zeroed Metadata))]
+    (set! (.ctx md) c) (set! (.kind md) 3) (set! (.class md) class) (set! (.di-tag md) tag)
+    (set! (.ops md) (ArrayList::new [(ptr Metadata)] a)) (set! (.words md) (ArrayList::new [u64] a))
+    (for [_ (range 0 parts)] (push! (mut (.ops md)) (none)))
+    md))
+(defn put! [(n (ptr Metadata)) (i i64) (part (ptr Metadata))] (-> void) (set! (mut (.ops n)) i part))
+;; No text at all is no operand.
+(defn text [(d (ptr DIBuilder)) (s (ptr i8)) (n usize)] (-> (ptr Metadata))
+  (if (or (= (p/cast u64 s) 0) (= n (: 0 usize))) (none)
+      (match (get (.texts d) (ir/from-cstr-len-view s (cast i64 n)))
+        (Some [known] known)
+        (None [] (let [made (core/llvm-md-string-in-ctx2 (.ctx d) s n)] (insert! (mut (.texts d)) (.text made) made) made)))))
+(defn tuple [(c (ptr Context)) (parts (ptr (ptr Metadata))) (count i64)] (-> (ptr Metadata)) (core/llvm-md-node-in-ctx2 c parts (cast usize count)))
+(defn number [(c (ptr Context)) (n u64) (bits u32)] (-> (ptr Metadata)) (core/llvm-val-as-md (ir/const-int (ir/int-type c bits) n false)))
+;; What is of the unit itself is in no scope.
+(defn scoped [(scope (ptr Metadata))] (-> (ptr Metadata)) (if (and (not (none? scope)) (= (.class (became scope)) COMPILE-UNIT)) (none) scope))
+
+(defn typed! [(n (ptr Metadata)) (file (ptr Metadata)) (scope (ptr Metadata)) (name (ptr Metadata)) (line u32) (size u64) (align u32) (flags u32)] (-> void)
+  (put! n 0 file) (put! n 1 (scoped scope)) (put! n 2 name)
+  (set! (.line n) line) (set! (.size-bits n) size) (set! (.align-bits n) align) (set! (.flags n) flags))
+(defn derived [(d (ptr DIBuilder)) (tag u32) (name (ptr Metadata)) (file (ptr Metadata)) (line u32) (scope (ptr Metadata)) (base (ptr Metadata))
+               (size u64) (align u32) (offset u64) (flags u32)] (-> (ptr Metadata))
+  (let [n (node (.ctx d) DERIVED-TYPE tag 8)] (typed! n file scope name line size align flags) (put! n 5 base) (set! (.offset-bits n) offset) n))
+(defn composite [(d (ptr DIBuilder)) (tag u32) (name (ptr Metadata)) (file (ptr Metadata)) (line u32) (scope (ptr Metadata)) (base (ptr Metadata))
+                 (size u64) (align u32) (flags u32) (parts (ptr Metadata))] (-> (ptr Metadata))
+  (let [n (node (.ctx d) COMPOSITE-TYPE tag 18)] (typed! n file scope name line size align flags) (put! n 5 base) (put! n 6 parts) n))
+;; Another as TYPE is, with FLAGS too.
+(defn marked [(type (ptr Metadata)) (flags u32)] (-> (ptr Metadata))
+  (let [of (became type) n (node (.ctx of) (.class of) (.di-tag of) 0)]
+    (for [part (.ops of)] (push! (mut (.ops n)) part))
+    (set! (.line n) (.line of)) (set! (.size-bits n) (.size-bits of)) (set! (.align-bits n) (.align-bits of)) (set! (.offset-bits n) (.offset-bits of))
+    (set! (.encoding n) (.encoding of)) (set! (.space n) (.space of)) (set! (.flags n) (| (.flags of) flags))
+    n))
+(defn enumerator-of [(d (ptr DIBuilder)) (name (ptr Metadata)) (lo u64) (hi u64) (bits u64) (unsigned i32)] (-> (ptr Metadata))
+  (let [n (node (.ctx d) ENUMERATOR TAG-ENUMERATOR 1)]
+    (put! n 0 name) (push! (mut (.words n)) lo) (push! (mut (.words n)) hi) (set! (.size-bits n) bits) (set! (.said n) (cast u32 unsigned)) n))
+
+;; What is always to be there is told to the function, whether the code still has it or not.
+(defn keep! [(scope (ptr Metadata)) (n (ptr Metadata))] (-> void)
+  (let [(mut at) (became scope)]
+    (while (and (not (none? at)) (!= (.class at) SUBPROGRAM)) (set! at (became (get (.ops at) 1))))
+    (unless (none? at)
+      (when (none? (get (.ops at) 7)) (put! at 7 (tuple (.ctx at) (p/cast (ptr (ptr Metadata)) 0) 0)))
+      (push! (mut (.ops (get (.ops at) 7))) n))))
+(defn variable [(d (ptr DIBuilder)) (scope (ptr Metadata)) (name (ptr Metadata)) (arg u32) (file (ptr Metadata)) (line u32) (type (ptr Metadata))
+                (kept i32) (flags u32) (align u32)] (-> (ptr Metadata))
+  (let [n (node (.ctx d) LOCAL-VARIABLE TAG-VARIABLE 5)]
+    (put! n 0 scope) (put! n 1 name) (put! n 2 file) (put! n 3 type)
+    (set! (.arg n) arg) (set! (.line n) line) (set! (.flags n) flags) (set! (.align-bits n) align)
+    (when (!= kept (: 0 i32)) (keep! scope n))
+    n))
+(defn global-variable [(d (ptr DIBuilder)) (scope (ptr Metadata)) (name (ptr Metadata)) (linkage (ptr Metadata)) (file (ptr Metadata)) (line u32)
+                       (type (ptr Metadata)) (local i32) (declaration (ptr Metadata)) (align u32)] (-> (ptr Metadata))
+  (let [n (node (.ctx d) GLOBAL-VARIABLE TAG-VARIABLE 9)]
+    (put! n 0 scope) (put! n 1 name) (put! n 2 file) (put! n 3 type) (put! n 4 name) (put! n 5 linkage) (put! n 6 declaration)
+    (set! (.line n) line) (set! (.said n) (cast u32 local)) (set! (.align-bits n) align) (set! (.distinct n) true)
+    n))
+(defn imported [(d (ptr DIBuilder)) (tag u32) (scope (ptr Metadata)) (entity (ptr Metadata)) (file (ptr Metadata)) (line u32) (name (ptr Metadata))
+                (parts (ptr (ptr Metadata))) (count u32)] (-> (ptr Metadata))
+  (let [n (node (.ctx d) IMPORTED-ENTITY tag 5)]
+    (put! n 0 scope) (put! n 1 entity) (put! n 2 name) (put! n 3 file) (set! (.line n) line)
+    (when (> count (: 0 u32)) (put! n 4 (tuple (.ctx d) parts (cast i64 count))))
+    (push! (mut (.imports d)) n)
+    n))
+
+;; ---- what is said of variables between instructions
+
+(defn record [(d (ptr DIBuilder)) (kind i32) (value (ptr Value)) (variable (ptr Metadata)) (expression (ptr Metadata)) (location (ptr Metadata))] (-> (ptr DebugRecord))
+  (let [r (box! (.a (.ctx d)) DebugRecord (zeroed DebugRecord))]
+    (set! (.kind r) kind) (set! (.value r) value) (set! (.variable r) variable) (set! (.expression r) expression) (set! (.location r) location)
+    r))
+(defn said-before! [(r (ptr DebugRecord)) (i (ptr Value))] (-> (ptr DebugRecord)) (ir/add-record! (mut (.records (ir/ensure-ext! i))) r) r)
+;; Before what the block ends with, or before what comes next in it.
+(defn said-at-end! [(r (ptr DebugRecord)) (b (ptr BasicBlock))] (-> (ptr DebugRecord))
+  (let [last (.last-inst b)]
+    (if (and (!= (p/cast u64 last) 0) (ir/is-terminator-op? (.opcode last))) (said-before! r last)
+        (do (ir/add-record! (mut (.records b)) r) r))))
+
+;; LLVM's C interface numbers languages one after another from 0, and DWARF from 1 with some left out.
+(defn dwarf-language [(k u32)] (-> u32)
+  (cond (<= k (: 39 u32)) (+ k (: 1 u32)) (<= k (: 55 u32)) (+ k (: 2 u32))
+        :else (get [(: 0x40 u32) 0x41 0x42 0x3d 0x8001 0x8e57 0xb000] (cast i64 (- k (: 56 u32))))))
+
+;; ---- LLVMDIBuilder…
+
+(defn compile-unit [(d (ptr DIBuilder)) (lang u32) (file (ptr Metadata)) (producer (ptr i8)) (producer-len usize) (optimized i32) (flags
+                     (ptr i8)) (flags-len usize) (runtime u32) (apart (ptr i8)) (apart-len usize) (kind i32) (id u32) (inlining i32) (profiling i32) (root (ptr i8)) (root-len usize) (sdk (ptr i8)) (sdk-len usize)] (-> (ptr Metadata))
+  (let [n (node (.ctx d) COMPILE-UNIT TAG-COMPILE-UNIT 11)]
+    (put! n 0 file) (put! n 1 (text d producer producer-len)) (put! n 2 (text d flags flags-len)) (put! n 3 (text d apart apart-len)) (put! n 9 (text d root root-len)) (put! n 10 (text d sdk sdk-len))
+    (set! (.distinct n) true) (set! (.encoding n) (dwarf-language lang)) (set! (.arg n) (cast u32 kind)) (set! (.said n) (cast u32 optimized))
+    (set! (.unit d) n)
+    (let [units (core/llvm-get-or-insert-named-md (.mod d) c"llvm.dbg.cu" (: 11 usize))] (push! (mut (.operands units)) n))
+    n))
+(defn file [(d (ptr DIBuilder)) (name (ptr i8)) (name-len usize) (directory (ptr i8)) (directory-len usize)] (-> (ptr Metadata))
+  (let [n (node (.ctx d) FILE TAG-FILE 4)] (put! n 0 (text d name name-len)) (put! n 1 (text d directory directory-len)) n))
+(defn file-with-checksum [(d (ptr DIBuilder)) (name (ptr i8)) (name-len usize) (directory (ptr i8)) (directory-len usize) (kind u32)
+                           (checksum (ptr i8)) (checksum-len usize) (source (ptr i8)) (source-len usize)] (-> (ptr Metadata))
+  (let [n (node (.ctx d) FILE TAG-FILE 4)] (put! n 0 (text d name name-len)) (put! n 1 (text d directory directory-len)) (put! n 2 (text d checksum checksum-len)) (put! n 3 (text d source source-len)) (set! (.arg n) kind) n))
+(defn module [(d (ptr DIBuilder)) (scope (ptr Metadata)) (name (ptr i8)) (name-len usize) (macros (ptr i8)) (macros-len usize) (include
+               (ptr i8)) (include-len usize) (notes (ptr i8)) (notes-len usize)] (-> (ptr Metadata))
+  (let [n (node (.ctx d) MODULE TAG-MODULE 6)] (put! n 1 (scoped scope)) (put! n 2 (text d name name-len)) (put! n 3 (text d macros macros-len)) (put! n 4 (text d include include-len)) (put! n 5 (text d notes notes-len)) n))
+(defn namespace [(d (ptr DIBuilder)) (scope (ptr Metadata)) (name (ptr i8)) (name-len usize) (exported i32)] (-> (ptr Metadata))
+  (let [n (node (.ctx d) NAMESPACE TAG-NAMESPACE 3)] (put! n 1 (scoped scope)) (put! n 2 (text d name name-len)) (set! (.said n) (cast u32 exported)) n))
+(defn subprogram [(d (ptr DIBuilder)) (scope (ptr Metadata)) (name (ptr i8)) (name-len usize) (linkage (ptr i8)) (linkage-len usize) (file
+                   (ptr Metadata)) (line u32) (type (ptr Metadata)) (local i32) (definition i32) (scope-line u32) (flags u32) (optimized i32)] (-> (ptr Metadata))
+  (let [n (node (.ctx d) SUBPROGRAM TAG-SUBPROGRAM 8)]
+    (put! n 0 file) (put! n 1 (scoped scope)) (put! n 2 (text d name name-len)) (put! n 3 (text d linkage linkage-len)) (put! n 4 type)
+    (when (!= definition (: 0 i32)) (do (put! n 5 (.unit d)) (set! (.distinct n) true)))
+    (set! (.line n) line) (set! (.col n) scope-line) (set! (.flags n) flags)
+    (set! (.said n) (| (if (!= local (: 0 i32)) (: 4 u32) (: 0 u32)) (| (if (!= definition (: 0 i32)) (: 8 u32) (: 0 u32)) (if (!= optimized (: 0 i32)) (: 16 u32) (: 0 u32)))))
+    n))
+(defn lexical-block [(d (ptr DIBuilder)) (scope (ptr Metadata)) (file (ptr Metadata)) (line u32) (column u32)] (-> (ptr Metadata))
+  (let [n (node (.ctx d) LEXICAL-BLOCK TAG-LEXICAL-BLOCK 2)]
+    (put! n 0 file) (put! n 1 (scoped scope)) (set! (.line n) line) (set! (.col n) column) (set! (.distinct n) true) n))
+(defn lexical-block-file [(d (ptr DIBuilder)) (scope (ptr Metadata)) (file (ptr Metadata)) (discriminator u32)] (-> (ptr Metadata))
+  (let [n (node (.ctx d) LEXICAL-BLOCK-FILE TAG-LEXICAL-BLOCK 2)] (put! n 0 file) (put! n 1 scope) (set! (.arg n) discriminator) n))
+(defn label [(d (ptr DIBuilder)) (scope (ptr Metadata)) (name (ptr i8)) (name-len usize) (file (ptr Metadata)) (line u32) (kept i32)] (->
+              (ptr Metadata))
+  (let [n (node (.ctx d) LABEL TAG-LABEL 3)] (put! n 0 scope) (put! n 1 (text d name name-len)) (put! n 2 file) (set! (.line n) line) (when (!= kept (: 0 i32)) (keep! scope n)) n))
+(defn auto-variable [(d (ptr DIBuilder)) (scope (ptr Metadata)) (name (ptr i8)) (name-len usize) (file (ptr Metadata)) (line u32) (type
+                      (ptr Metadata)) (kept i32) (flags u32) (align u32)] (-> (ptr Metadata))
+  (variable d scope (text d name name-len) (: 0 u32) file line type kept flags align))
+(defn parameter-variable [(d (ptr DIBuilder)) (scope (ptr Metadata)) (name (ptr i8)) (name-len usize) (arg u32) (file (ptr Metadata))
+                           (line u32) (type (ptr Metadata)) (kept i32) (flags u32)] (-> (ptr Metadata))
+  (variable d scope (text d name name-len) arg file line type kept flags (: 0 u32)))
+(defn global-variable-expression [(d (ptr DIBuilder)) (scope (ptr Metadata)) (name (ptr i8)) (name-len usize) (linkage (ptr i8))
+                                   (linkage-len usize) (file (ptr Metadata)) (line u32) (type (ptr Metadata)) (local i32) (expression (ptr Metadata)) (declaration (ptr Metadata)) (align u32)] (-> (ptr Metadata))
+  (let [n (global-variable d scope (text d name name-len) (text d linkage linkage-len) file line type local declaration align) both (node (.ctx d) GLOBAL-VARIABLE-EXPRESSION (: 0 u32) 2)]
+    (put! both 0 n) (put! both 1 (if (none? expression) (node (.ctx d) EXPRESSION (: 0 u32) 0) expression))
+    (push! (mut (.globals d)) both)
+    both))
+(defn global-variable-declared [(d (ptr DIBuilder)) (scope (ptr Metadata)) (name (ptr i8)) (name-len usize) (linkage (ptr i8))
+                                 (linkage-len usize) (file (ptr Metadata)) (line u32) (type (ptr Metadata)) (local i32) (declaration (ptr Metadata)) (align u32)] (-> (ptr Metadata))
+  (global-variable d scope (text d name name-len) (text d linkage linkage-len) file line type local declaration align))
+(defn basic-type [(d (ptr DIBuilder)) (name (ptr i8)) (name-len usize) (size u64) (encoding u32) (flags u32)] (-> (ptr Metadata))
+  (let [n (node (.ctx d) BASIC-TYPE TAG-BASE-TYPE 5)] (put! n 2 (text d name name-len)) (set! (.size-bits n) size) (set! (.encoding n) encoding) (set! (.flags n) flags) n))
+(defn unspecified-type [(d (ptr DIBuilder)) (name (ptr i8)) (name-len usize)] (-> (ptr Metadata))
+  (let [n (node (.ctx d) BASIC-TYPE TAG-UNSPECIFIED-TYPE 5)] (put! n 2 (text d name name-len)) n))
+(defn null-pointer-type [(d (ptr DIBuilder)) ] (-> (ptr Metadata))
+  (unspecified-type d c"decltype(nullptr)" (: 17 usize)))
+(defn pointer-type [(d (ptr DIBuilder)) (to (ptr Metadata)) (size u64) (align u32) (space u32) (name (ptr i8)) (name-len usize)] (-> (ptr Metadata))
+  (let [n (derived d TAG-POINTER-TYPE (text d name name-len) (none) (: 0 u32) (none) to size align (: 0 u64) (: 0 u32))] (set! (.space n) space) n))
+;; (LLVM has the size where the alignment is to be, and the other way about. Who asks for its type gets what LLVM gives.)
+(defn member-pointer-type [(d (ptr DIBuilder)) (to (ptr Metadata)) (class (ptr Metadata)) (size u64) (align u32) (flags u32)] (-> (ptr Metadata))
+  (let [n (derived d TAG-MEMBER-POINTER-TYPE (none) (none) (: 0 u32) (none) to (cast u64 align) (cast u32 size) (: 0 u64) flags)] (put! n 6 class) n))
+(defn reference-type [(d (ptr DIBuilder)) (tag u32) (to (ptr Metadata))] (-> (ptr Metadata))
+  (derived d tag (none) (none) (: 0 u32) (none) to (: 0 u64) (: 0 u32) (: 0 u64) (: 0 u32)))
+(defn qualified-type [(d (ptr DIBuilder)) (tag u32) (to (ptr Metadata))] (-> (ptr Metadata))
+  (derived d tag (none) (none) (: 0 u32) (none) to (: 0 u64) (: 0 u32) (: 0 u64) (: 0 u32)))
+(defn typedef [(d (ptr DIBuilder)) (of (ptr Metadata)) (name (ptr i8)) (name-len usize) (file (ptr Metadata)) (line u32) (scope
+                (ptr Metadata)) (align u32)] (-> (ptr Metadata))
+  (derived d TAG-TYPEDEF (text d name name-len) file line scope of (: 0 u64) align (: 0 u64) (: 0 u32)))
+(defn inheritance [(d (ptr DIBuilder)) (type (ptr Metadata)) (base (ptr Metadata)) (offset u64) (table-offset u32) (flags u32)] (-> (ptr Metadata))
+  (let [n (derived d TAG-INHERITANCE (none) (none) (: 0 u32) type base (: 0 u64) (: 0 u32) offset flags)] (put! n 6 (number (.ctx d) (cast u64 table-offset) (: 32 u32))) n))
+(defn member-type [(d (ptr DIBuilder)) (scope (ptr Metadata)) (name (ptr i8)) (name-len usize) (file (ptr Metadata)) (line u32) (size u64)
+                    (align u32) (offset u64) (flags u32) (type (ptr Metadata))] (-> (ptr Metadata))
+  (derived d TAG-MEMBER (text d name name-len) file line scope type size align offset flags))
+(defn bit-field-type [(d (ptr DIBuilder)) (scope (ptr Metadata)) (name (ptr i8)) (name-len usize) (file (ptr Metadata)) (line u32)
+                       (size u64) (offset u64) (storage-offset u64) (flags u32) (type (ptr Metadata))] (-> (ptr Metadata))
+  (let [n (derived d TAG-MEMBER (text d name name-len) file line scope type size (: 0 u32) offset (| flags FLAG-BIT-FIELD))] (put! n 6 (number (.ctx d) storage-offset (: 64 u32))) n))
+(defn static-member-type [(d (ptr DIBuilder)) (scope (ptr Metadata)) (name (ptr i8)) (name-len usize) (file (ptr Metadata)) (line u32)
+                           (type (ptr Metadata)) (flags u32) (value (ptr Value)) (align u32)] (-> (ptr Metadata))
+  (let [n (derived d TAG-MEMBER (text d name name-len) file line scope type (: 0 u64) align (: 0 u64) (| flags FLAG-STATIC-MEMBER))] (when (!= (p/cast u64 value) 0) (put! n 6 (core/llvm-val-as-md value))) n))
+(defn objective-c-variable [(d (ptr DIBuilder)) (name (ptr i8)) (name-len usize) (file (ptr Metadata)) (line u32) (size u64) (align u32)
+                             (offset u64) (flags u32) (type (ptr Metadata)) (property (ptr Metadata))] (-> (ptr Metadata))
+  (let [n (derived d TAG-MEMBER (text d name name-len) file line file type size align offset flags)] (put! n 6 property) n))
+(defn objective-c-property [(d (ptr DIBuilder)) (name (ptr i8)) (name-len usize) (file (ptr Metadata)) (line u32) (getter (ptr i8))
+                             (getter-len usize) (setter (ptr i8)) (setter-len usize) (attributes u32) (type (ptr Metadata))] (-> (ptr Metadata))
+  (let [n (node (.ctx d) OBJECTIVE-C-PROPERTY TAG-APPLE-PROPERTY 5)] (put! n 0 (text d name name-len)) (put! n 1 file) (put! n 2 (text d getter getter-len)) (put! n 3 (text d setter setter-len)) (put! n 4 type) (set! (.line n) line) (set! (.arg n) attributes) n))
+(defn set-type [(d (ptr DIBuilder)) (scope (ptr Metadata)) (name (ptr i8)) (name-len usize) (file (ptr Metadata)) (line u32) (size u64)
+                 (align u32) (of (ptr Metadata))] (-> (ptr Metadata))
+  (derived d TAG-SET-TYPE (text d name name-len) file line scope of size align (: 0 u64) (: 0 u32)))
+(defn object-pointer-type [(d (ptr DIBuilder)) (type (ptr Metadata)) (implicit i32)] (-> (ptr Metadata))
+  (marked type (if (!= implicit (: 0 i32)) (| FLAG-OBJECT-POINTER FLAG-ARTIFICIAL) FLAG-OBJECT-POINTER)))
+(defn artificial-type [(d (ptr DIBuilder)) (type (ptr Metadata))] (-> (ptr Metadata))
+  (marked type FLAG-ARTIFICIAL))
+(defn struct-type [(d (ptr DIBuilder)) (scope (ptr Metadata)) (name (ptr i8)) (name-len usize) (file (ptr Metadata)) (line u32) (size u64)
+                    (align u32) (flags u32) (base (ptr Metadata)) (parts (ptr (ptr Metadata))) (count u32) (runtime u32) (holder (ptr Metadata)) (id (ptr i8)) (id-len usize)] (-> (ptr Metadata))
+  (let [n (composite d TAG-STRUCTURE-TYPE (text d name name-len) file line scope base size align flags (tuple (.ctx d) parts (cast i64 count)))] (put! n 7 holder) (put! n 9 (text d id id-len)) (set! (.encoding n) runtime) n))
+(defn class-type [(d (ptr DIBuilder)) (scope (ptr Metadata)) (name (ptr i8)) (name-len usize) (file (ptr Metadata)) (line u32) (size u64)
+                   (align u32) (offset u64) (flags u32) (base (ptr Metadata)) (parts (ptr (ptr Metadata))) (count u32) (holder (ptr Metadata)) (templates (ptr Metadata)) (id (ptr i8)) (id-len usize)] (-> (ptr Metadata))
+  (let [n (composite d TAG-CLASS-TYPE (text d name name-len) file line scope base size align flags (tuple (.ctx d) parts (cast i64 count)))] (put! n 7 holder) (put! n 8 templates) (put! n 9 (text d id id-len)) (set! (.offset-bits n) offset) n))
+(defn union-type [(d (ptr DIBuilder)) (scope (ptr Metadata)) (name (ptr i8)) (name-len usize) (file (ptr Metadata)) (line u32) (size u64)
+                   (align u32) (flags u32) (parts (ptr (ptr Metadata))) (count u32) (runtime u32) (id (ptr i8)) (id-len usize)] (-> (ptr Metadata))
+  (let [n (composite d TAG-UNION-TYPE (text d name name-len) file line scope (none) size align flags (tuple (.ctx d) parts (cast i64 count)))] (put! n 9 (text d id id-len)) (set! (.encoding n) runtime) n))
+(defn enumeration-type [(d (ptr DIBuilder)) (scope (ptr Metadata)) (name (ptr i8)) (name-len usize) (file (ptr Metadata)) (line u32)
+                         (size u64) (align u32) (parts (ptr (ptr Metadata))) (count u32) (base (ptr Metadata))] (-> (ptr Metadata))
+  (let [n (composite d TAG-ENUMERATION-TYPE (text d name name-len) file line scope base size align (: 0 u32) (tuple (.ctx d) parts (cast i64 count)))] (push! (mut (.enumerations d)) n) n))
+(defn array-type [(d (ptr DIBuilder)) (size u64) (align u32) (type (ptr Metadata)) (parts (ptr (ptr Metadata))) (count u32)] (-> (ptr Metadata))
+  (composite d TAG-ARRAY-TYPE (none) (none) (: 0 u32) (none) type size align (: 0 u32) (tuple (.ctx d) parts (cast i64 count))))
+(defn vector-type [(d (ptr DIBuilder)) (size u64) (align u32) (type (ptr Metadata)) (parts (ptr (ptr Metadata))) (count u32)] (-> (ptr Metadata))
+  (composite d TAG-ARRAY-TYPE (none) (none) (: 0 u32) (none) type size align FLAG-VECTOR (tuple (.ctx d) parts (cast i64 count))))
+(defn dynamic-array-type [(d (ptr DIBuilder)) (scope (ptr Metadata)) (name (ptr i8)) (name-len usize) (line u32) (file (ptr Metadata))
+                           (size u64) (align u32) (type (ptr Metadata)) (parts (ptr (ptr Metadata))) (count u32) (location (ptr Metadata)) (associated (ptr Metadata)) (allocated (ptr Metadata)) (rank (ptr Metadata)) (stride (ptr Metadata))] (-> (ptr Metadata))
+  (let [n (composite d TAG-ARRAY-TYPE (text d name name-len) file line scope type size align (: 0 u32) (tuple (.ctx d) parts (cast i64 count)))] (put! n 11 location) (put! n 12 associated) (put! n 13 allocated) (put! n 14 rank) (put! n 17 stride) n))
+(defn subrange-type [(d (ptr DIBuilder)) (scope (ptr Metadata)) (name (ptr i8)) (name-len usize) (line u32) (file (ptr Metadata))
+                      (size u64) (align u32) (flags u32) (base (ptr Metadata)) (lower (ptr Metadata)) (upper (ptr Metadata)) (stride (ptr Metadata)) (bias (ptr Metadata))] (-> (ptr Metadata))
+  (let [n (node (.ctx d) SUBRANGE-TYPE TAG-SUBRANGE-TYPE 10)]
+    (typed! n file scope (text d name name-len) line size align flags) (put! n 5 base) (put! n 6 lower) (put! n 7 upper) (put! n 8 stride) (put! n 9 bias) n))
+(defn forward-type [(d (ptr DIBuilder)) (tag u32) (name (ptr i8)) (name-len usize) (scope (ptr Metadata)) (file (ptr Metadata)) (line u32)
+                     (runtime u32) (size u64) (align u32) (id (ptr i8)) (id-len usize)] (-> (ptr Metadata))
+  (let [n (composite d tag (text d name name-len) file line scope (none) size align FLAG-DECLARED (none))] (put! n 9 (text d id id-len)) (set! (.encoding n) runtime) n))
+(defn replaceable-type [(d (ptr DIBuilder)) (tag u32) (name (ptr i8)) (name-len usize) (scope (ptr Metadata)) (file (ptr Metadata))
+                         (line u32) (runtime u32) (size u64) (align u32) (flags u32) (id (ptr i8)) (id-len usize)] (-> (ptr Metadata))
+  (let [n (composite d tag (text d name name-len) file line scope (none) size align flags (none))] (put! n 9 (text d id id-len)) (set! (.encoding n) runtime) n))
+(defn subroutine-type [(d (ptr DIBuilder)) (file (ptr Metadata)) (types (ptr (ptr Metadata))) (count u32) (flags u32)] (-> (ptr Metadata))
+  (let [n (node (.ctx d) SUBROUTINE-TYPE TAG-SUBROUTINE-TYPE 6)] (put! n 5 (tuple (.ctx d) types (cast i64 count))) (set! (.flags n) flags) n))
+(defn enumerator [(d (ptr DIBuilder)) (name (ptr i8)) (name-len usize) (value i64) (unsigned i32)] (-> (ptr Metadata))
+  (enumerator-of d (text d name name-len) (p/cast u64 value) (if (and (= unsigned (: 0 i32)) (< value 0)) (: 0xffffffffffffffff u64) (: 0 u64)) (: 64 u64) unsigned))
+(defn enumerator-of-any-size [(d (ptr DIBuilder)) (name (ptr i8)) (name-len usize) (size u64) (words (ptr u64)) (unsigned i32)] (-> (ptr Metadata))
+  (do (when (> size (: 128 u64)) (panic "llvmc: an enumerator of {} bits is not made yet" size))
+    (enumerator-of d (text d name name-len) (p/load words) (if (> size (: 64 u64)) (p/load (p/index words 1)) (: 0 u64)) size unsigned)))
+(defn subrange [(d (ptr DIBuilder)) (lower i64) (count i64)] (-> (ptr Metadata))
+  (let [n (node (.ctx d) SUBRANGE TAG-SUBRANGE-TYPE 4)] (put! n 0 (number (.ctx d) (p/cast u64 count) (: 64 u32))) (put! n 1 (number (.ctx d) (p/cast u64 lower) (: 64 u32))) n))
+(defn array [(d (ptr DIBuilder)) (parts (ptr (ptr Metadata))) (count usize)] (-> (ptr Metadata))
+  (tuple (.ctx d) parts (cast i64 count)))
+(defn type-array [(d (ptr DIBuilder)) (parts (ptr (ptr Metadata))) (count usize)] (-> (ptr Metadata))
+  (tuple (.ctx d) parts (cast i64 count)))
+(defn replace-arrays! [(d (ptr DIBuilder)) (types (ptr (ptr Metadata))) (parts (ptr (ptr Metadata))) (count u32)] (-> void)
+  (put! (became (p/load types)) 6 (tuple (.ctx d) parts (cast i64 count))))
+(defn expression [(d (ptr DIBuilder)) (words (ptr u64)) (count usize)] (-> (ptr Metadata))
+  (let [n (node (.ctx d) EXPRESSION (: 0 u32) 0)] (for [i (range 0 (cast i64 count))] (push! (mut (.words n)) (p/load (p/index words i)))) n))
+(defn constant-expression [(d (ptr DIBuilder)) (value u64)] (-> (ptr Metadata))
+  (let [n (node (.ctx d) EXPRESSION (: 0 u32) 0)] (push! (mut (.words n)) (: 0x10 u64)) (push! (mut (.words n)) value) (push! (mut (.words n)) (: 0x9f u64)) n))
+(defn imported-namespace [(d (ptr DIBuilder)) (scope (ptr Metadata)) (entity (ptr Metadata)) (file (ptr Metadata)) (line u32)] (-> (ptr Metadata))
+  (imported d TAG-IMPORTED-MODULE scope entity file line (none) (p/cast (ptr (ptr Metadata)) 0) (: 0 u32)))
+(defn imported-alias [(d (ptr DIBuilder)) (scope (ptr Metadata)) (entity (ptr Metadata)) (file (ptr Metadata)) (line u32) (parts (ptr
+                       (ptr Metadata))) (count u32)] (-> (ptr Metadata))
+  (imported d TAG-IMPORTED-MODULE scope entity file line (none) parts count))
+(defn imported-module [(d (ptr DIBuilder)) (scope (ptr Metadata)) (entity (ptr Metadata)) (file (ptr Metadata)) (line u32) (parts (ptr
+                        (ptr Metadata))) (count u32)] (-> (ptr Metadata))
+  (imported d TAG-IMPORTED-MODULE scope entity file line (none) parts count))
+(defn imported-declaration [(d (ptr DIBuilder)) (scope (ptr Metadata)) (entity (ptr Metadata)) (file (ptr Metadata)) (line u32) (name
+                             (ptr i8)) (name-len usize) (parts (ptr (ptr Metadata))) (count u32)] (-> (ptr Metadata))
+  (imported d TAG-IMPORTED-DECLARATION scope entity file line (text d name name-len) parts count))
+(defn macro [(d (ptr DIBuilder)) (under (ptr Metadata)) (line u32) (kind u32) (name (ptr i8)) (name-len usize) (value (ptr i8))
+              (value-len usize)] (-> (ptr Metadata))
+  (let [n (node (.ctx d) MACRO kind 2)] (put! n 0 (text d name name-len)) (put! n 1 (text d value value-len)) (set! (.line n) line) (when (not (none? under)) (push! (mut (.ops (get (.ops (became under)) 1))) n)) n))
+(defn macro-file [(d (ptr DIBuilder)) (under (ptr Metadata)) (line u32) (file (ptr Metadata))] (-> (ptr Metadata))
+  (let [n (node (.ctx d) MACRO-FILE (: 3 u32) 2)] (put! n 0 file) (put! n 1 (tuple (.ctx d) (p/cast (ptr (ptr Metadata)) 0) 0)) (set! (.line n) line) (when (not (none? under)) (push! (mut (.ops (get (.ops (became under)) 1))) n)) n))
+(defn declare-before! [(d (ptr DIBuilder)) (value (ptr Value)) (variable (ptr Metadata)) (expression (ptr Metadata)) (location
+                        (ptr Metadata)) (before (ptr Value))] (-> (ptr DebugRecord))
+  (said-before! (record d DECLARES value variable expression location) before))
+(defn declare-at-end! [(d (ptr DIBuilder)) (value (ptr Value)) (variable (ptr Metadata)) (expression (ptr Metadata)) (location
+                        (ptr Metadata)) (block (ptr BasicBlock))] (-> (ptr DebugRecord))
+  (said-at-end! (record d DECLARES value variable expression location) block))
+(defn value-before! [(d (ptr DIBuilder)) (value (ptr Value)) (variable (ptr Metadata)) (expression (ptr Metadata)) (location
+                      (ptr Metadata)) (before (ptr Value))] (-> (ptr DebugRecord))
+  (said-before! (record d GIVES value variable expression location) before))
+(defn value-at-end! [(d (ptr DIBuilder)) (value (ptr Value)) (variable (ptr Metadata)) (expression (ptr Metadata)) (location
+                      (ptr Metadata)) (block (ptr BasicBlock))] (-> (ptr DebugRecord))
+  (said-at-end! (record d GIVES value variable expression location) block))
+(defn label-before! [(d (ptr DIBuilder)) (label (ptr Metadata)) (location (ptr Metadata)) (before (ptr Value))] (-> (ptr DebugRecord))
+  (said-before! (record d LABELS (p/cast (ptr Value) 0) label (none) location) before))
+(defn label-at-end! [(d (ptr DIBuilder)) (label (ptr Metadata)) (location (ptr Metadata)) (block (ptr BasicBlock))] (-> (ptr DebugRecord))
+  (said-at-end! (record d LABELS (p/cast (ptr Value) 0) label (none) location) block))
+
+;; ---- the builder, and what it says when it is done
+
+(defn create-builder [(m (ptr Module))] (-> (ptr DIBuilder))
+  (let [d (box! (malloc-allocator) DIBuilder (zeroed DIBuilder)) a (malloc-allocator)]
+    (set! (.mod d) m) (set! (.ctx d) (.ctx m)) (set! (.texts d) (HashMap::new [String (ptr Metadata)] a))
+    (set! (.enumerations d) (ArrayList::new [(ptr Metadata)] a)) (set! (.globals d) (ArrayList::new [(ptr Metadata)] a)) (set! (.imports d) (ArrayList::new [(ptr Metadata)] a))
+    d))
+(defn dispose-builder [(d (ptr DIBuilder))] (-> void)
+  (when (!= (p/cast u64 d) 0)
+    (do (free! (mut (.texts d))) (free! (mut (.enumerations d))) (free! (mut (.globals d))) (free! (mut (.imports d)))
+        (alloc/destroy [DIBuilder] (malloc-allocator) d))))
+(defn finalize [(d (ptr DIBuilder))] (-> void)
+  (unless (none? (.unit d))
+    (listed! d 4 (.enumerations d)) (listed! d 6 (.globals d)) (listed! d 7 (.imports d))))
+(defn listed! [(d (ptr DIBuilder)) (at i64) (all (ArrayList (ptr Metadata)))] (-> void)
+  (when (> (len all) 0) (put! (.unit d) at (tuple (.ctx d) (data (slice all)) (len all)))))
+;; A function has what is kept of it from the first.
+(defn finalize-subprogram [(_d (ptr DIBuilder)) (_n (ptr Metadata))] (-> void) (do))
+(defn metadata-version [] (-> u32) (: 3 u32))
+(defn module-metadata-version [(m (ptr Module))] (-> u32)
+  (let [x (core/llvm-get-module-flag m c"Debug Info Version" (: 18 usize))]
+    (if (or (none? x) (= (p/cast u64 (.val x)) 0)) (: 0 u32) (cast u32 (.int-lo (.val x))))))
+;; Debugging information is only left out by who asks for no more of it: nothing here takes it away again.
+(defn strip-module [(_m (ptr Module))] (-> i32) (panic "LLVMStripModuleDebugInfo is not made yet"))
+
+;; ---- nodes that others come in the place of
+
+(defn temporary-node [(c (ptr Context)) (parts (ptr (ptr Metadata))) (count usize)] (-> (ptr Metadata)) (tuple c parts (cast i64 count)))
+(defn dispose-temporary-node [(_n (ptr Metadata))] (-> void) (do))
+(defn replace-all-uses! [(was (ptr Metadata)) (now (ptr Metadata))] (-> void)
+  (unless (= was now) (set! (.instead was) now)))
+(defn replace-type! [(n (ptr Metadata)) (type (ptr Metadata))] (-> void) (put! (became n) 4 type))
+
+;; ---- where code is from
+
+(defn debug-location [(c (ptr Context)) (line u32) (column u32) (scope (ptr Metadata)) (inlined (ptr Metadata))] (-> (ptr Metadata))
+  (let [n (node c LOCATION (: 0 u32) (if (none? inlined) 1 2))] (put! n 0 scope) (unless (none? inlined) (put! n 1 inlined)) (set! (.line n) line) (set! (.col n) column) n))
+(defn location-column [(n (ptr Metadata))] (-> u32) (.col (became n)))
+(defn location-scope [(n (ptr Metadata))] (-> (ptr Metadata)) (part-of n 0))
+(defn location-inlined-at [(n (ptr Metadata))] (-> (ptr Metadata)) (part-of n 1))
+(defn set-subprogram [(f (ptr Value)) (n (ptr Metadata))] (-> void) (set! (.debug-loc (ir/ensure-ext! f)) n))
+(defn subprogram-of [(f (ptr Value))] (-> (ptr Metadata)) (became (ir/val-debug-loc f)))
+
+;; ---- what a node says
+
+(defn line-of [(n (ptr Metadata))] (-> u32) (.line (became n)))
+(defn part-of [(n (ptr Metadata)) (i i64)] (-> (ptr Metadata)) 
+  (let [parts (.ops (became n))] (if (< i (len parts)) (became (get parts i)) (none))))
+;; A file is its own, and a function's first operand its file.
+(defn scope-file [(n (ptr Metadata))] (-> (ptr Metadata)) (if (= (.class (became n)) FILE) n (part-of n 0)))
+(defn variable-file [(n (ptr Metadata))] (-> (ptr Metadata)) (part-of n 2))
+(defn variable-scope [(n (ptr Metadata))] (-> (ptr Metadata)) (part-of n 0))
+(defn described-variable [(n (ptr Metadata))] (-> (ptr Metadata)) (part-of n 0))
+(defn described-expression [(n (ptr Metadata))] (-> (ptr Metadata)) (part-of n 1))
+(defn type-size [(n (ptr Metadata))] (-> u64) (.size-bits (became n)))
+(defn type-align [(n (ptr Metadata))] (-> u32) (.align-bits (became n)))
+(defn type-offset [(n (ptr Metadata))] (-> u64) (.offset-bits (became n)))
+(defn type-flags [(n (ptr Metadata))] (-> u32) (.flags (became n)))
+(defn text-into [(n (ptr Metadata)) (out (ptr usize))] (-> (ptr i8))
+  (do (p/store! out (if (none? n) (: 0 usize) (cast usize (len (.text n)))))
+      (if (none? n) c"" (.text-c n))))
+(defn type-name [(n (ptr Metadata)) (out (ptr usize))] (-> (ptr i8)) (text-into (part-of n 2) out))
+(defn file-text [(n (ptr Metadata)) (i i64) (out (ptr u32))] (-> (ptr i8))
+  (let [(mut size) (: 0 usize) s (text-into (part-of n i) (mut size))] (p/store! out (cast u32 size)) s))
+(defn file-name [(n (ptr Metadata)) (out (ptr u32))] (-> (ptr i8)) (file-text n 0 out))
+(defn file-directory [(n (ptr Metadata)) (out (ptr u32))] (-> (ptr i8)) (file-text n 1 out))
+(defn file-source [(n (ptr Metadata)) (out (ptr u32))] (-> (ptr i8)) (file-text n 3 out))
+(defn node-tag [(n (ptr Metadata))] (-> u16) (cast u16 (.di-tag (became n))))
+(defn metadata-kind [(n (ptr Metadata))] (-> u32)
+  (let [x (became n)] (cast u32 (cond (= (.kind x) 0) MD-STRING (= (.kind x) 1) TUPLE (= (.kind x) 2) CONSTANT :else (.class x)))))
+
+;; ---- records
+
+(defn first-record [(i (ptr Value))] (-> (ptr DebugRecord)) (let [x (.ext i)] (if (= (p/cast u64 x) 0) (p/cast (ptr DebugRecord) 0) (.first (.records x)))))
+(defn last-record [(i (ptr Value))] (-> (ptr DebugRecord)) (let [x (.ext i)] (if (= (p/cast u64 x) 0) (p/cast (ptr DebugRecord) 0) (.last (.records x)))))
+(defn next-record [(r (ptr DebugRecord))] (-> (ptr DebugRecord)) (.next r))
+(defn previous-record [(r (ptr DebugRecord))] (-> (ptr DebugRecord)) (.prev r))
+(defn record-kind [(r (ptr DebugRecord))] (-> u32) (cast u32 (.kind r)))
+(defn record-location [(r (ptr DebugRecord))] (-> (ptr Metadata)) (became (.location r)))
+(defn record-value [(r (ptr DebugRecord)) (_i u32)] (-> (ptr Value)) (.value r))
+(defn record-variable [(r (ptr DebugRecord))] (-> (ptr Metadata)) (became (.variable r)))
+(defn record-expression [(r (ptr DebugRecord))] (-> (ptr Metadata)) (became (.expression r)))
+
+;; ---- all that a function or a variable has, with a function's own node among them
+
+(defn all-of [(g (ptr Value)) (out (ptr usize))] (-> (ptr MDAttachment))
+  (let [x (.ext g) a (malloc-allocator) (mut all) (ArrayList::new [MDAttachment] a)]
+    (when (!= (p/cast u64 x) 0)
+      (do (when (and (= (.kind g) e/VK-FUNCTION) (not (none? (.debug-loc x)))) (push! (mut all) (MDAttachment :kind (: 0 u32) :md (.debug-loc x))))
+          (for [one (.md-attachments x)] (unless (none? (.md one)) (push! (mut all) one)))))
+    (p/store! out (cast usize (len all)))
+    (if (= (len all) 0) (do (free! (mut all)) (p/cast (ptr MDAttachment) 0)) (data (slice all)))))
+(defn dispose-entries [(all (ptr MDAttachment))] (-> void) (when (!= (p/cast u64 all) 0) (ir/free-cstr (p/cast (ptr i8) all))))
+(defn entry-kind [(all (ptr MDAttachment)) (i u32)] (-> u32) (.kind (p/load (p/index all (cast i64 i)))))
+(defn entry-metadata [(all (ptr MDAttachment)) (i u32)] (-> (ptr Metadata)) (became (.md (p/load (p/index all (cast i64 i))))))
+
+(export-c [compile-unit :as "LLVMDIBuilderCreateCompileUnit"]
+          [file :as "LLVMDIBuilderCreateFile"]
+          [file-with-checksum :as "LLVMDIBuilderCreateFileWithChecksum"]
+          [module :as "LLVMDIBuilderCreateModule"]
+          [namespace :as "LLVMDIBuilderCreateNameSpace"]
+          [subprogram :as "LLVMDIBuilderCreateFunction"]
+          [lexical-block :as "LLVMDIBuilderCreateLexicalBlock"]
+          [lexical-block-file :as "LLVMDIBuilderCreateLexicalBlockFile"]
+          [label :as "LLVMDIBuilderCreateLabel"]
+          [auto-variable :as "LLVMDIBuilderCreateAutoVariable"]
+          [parameter-variable :as "LLVMDIBuilderCreateParameterVariable"]
+          [global-variable-expression :as "LLVMDIBuilderCreateGlobalVariableExpression"]
+          [global-variable-declared :as "LLVMDIBuilderCreateTempGlobalVariableFwdDecl"]
+          [basic-type :as "LLVMDIBuilderCreateBasicType"]
+          [unspecified-type :as "LLVMDIBuilderCreateUnspecifiedType"]
+          [null-pointer-type :as "LLVMDIBuilderCreateNullPtrType"]
+          [pointer-type :as "LLVMDIBuilderCreatePointerType"]
+          [member-pointer-type :as "LLVMDIBuilderCreateMemberPointerType"]
+          [reference-type :as "LLVMDIBuilderCreateReferenceType"]
+          [qualified-type :as "LLVMDIBuilderCreateQualifiedType"]
+          [typedef :as "LLVMDIBuilderCreateTypedef"]
+          [inheritance :as "LLVMDIBuilderCreateInheritance"]
+          [member-type :as "LLVMDIBuilderCreateMemberType"]
+          [bit-field-type :as "LLVMDIBuilderCreateBitFieldMemberType"]
+          [static-member-type :as "LLVMDIBuilderCreateStaticMemberType"]
+          [objective-c-variable :as "LLVMDIBuilderCreateObjCIVar"]
+          [objective-c-property :as "LLVMDIBuilderCreateObjCProperty"]
+          [set-type :as "LLVMDIBuilderCreateSetType"]
+          [object-pointer-type :as "LLVMDIBuilderCreateObjectPointerType"]
+          [artificial-type :as "LLVMDIBuilderCreateArtificialType"]
+          [struct-type :as "LLVMDIBuilderCreateStructType"]
+          [class-type :as "LLVMDIBuilderCreateClassType"]
+          [union-type :as "LLVMDIBuilderCreateUnionType"]
+          [enumeration-type :as "LLVMDIBuilderCreateEnumerationType"]
+          [array-type :as "LLVMDIBuilderCreateArrayType"]
+          [vector-type :as "LLVMDIBuilderCreateVectorType"]
+          [dynamic-array-type :as "LLVMDIBuilderCreateDynamicArrayType"]
+          [subrange-type :as "LLVMDIBuilderCreateSubrangeType"]
+          [forward-type :as "LLVMDIBuilderCreateForwardDecl"]
+          [replaceable-type :as "LLVMDIBuilderCreateReplaceableCompositeType"]
+          [subroutine-type :as "LLVMDIBuilderCreateSubroutineType"]
+          [enumerator :as "LLVMDIBuilderCreateEnumerator"]
+          [enumerator-of-any-size :as "LLVMDIBuilderCreateEnumeratorOfArbitraryPrecision"]
+          [subrange :as "LLVMDIBuilderGetOrCreateSubrange"]
+          [array :as "LLVMDIBuilderGetOrCreateArray"]
+          [type-array :as "LLVMDIBuilderGetOrCreateTypeArray"]
+          [replace-arrays! :as "LLVMReplaceArrays"]
+          [expression :as "LLVMDIBuilderCreateExpression"]
+          [constant-expression :as "LLVMDIBuilderCreateConstantValueExpression"]
+          [imported-namespace :as "LLVMDIBuilderCreateImportedModuleFromNamespace"]
+          [imported-alias :as "LLVMDIBuilderCreateImportedModuleFromAlias"]
+          [imported-module :as "LLVMDIBuilderCreateImportedModuleFromModule"]
+          [imported-declaration :as "LLVMDIBuilderCreateImportedDeclaration"]
+          [macro :as "LLVMDIBuilderCreateMacro"]
+          [macro-file :as "LLVMDIBuilderCreateTempMacroFile"]
+          [declare-before! :as "LLVMDIBuilderInsertDeclareRecordBefore"]
+          [declare-at-end! :as "LLVMDIBuilderInsertDeclareRecordAtEnd"]
+          [value-before! :as "LLVMDIBuilderInsertDbgValueRecordBefore"]
+          [value-at-end! :as "LLVMDIBuilderInsertDbgValueRecordAtEnd"]
+          [label-before! :as "LLVMDIBuilderInsertLabelBefore"]
+          [label-at-end! :as "LLVMDIBuilderInsertLabelAtEnd"]
+          [create-builder :as "LLVMCreateDIBuilder"]
+          [create-builder :as "LLVMCreateDIBuilderDisallowUnresolved"]
+          [dispose-builder :as "LLVMDisposeDIBuilder"]
+          [finalize :as "LLVMDIBuilderFinalize"]
+          [finalize-subprogram :as "LLVMDIBuilderFinalizeSubprogram"]
+          [metadata-version :as "LLVMDebugMetadataVersion"]
+          [module-metadata-version :as "LLVMGetModuleDebugMetadataVersion"]
+          [strip-module :as "LLVMStripModuleDebugInfo"]
+          [temporary-node :as "LLVMTemporaryMDNode"]
+          [dispose-temporary-node :as "LLVMDisposeTemporaryMDNode"]
+          [replace-all-uses! :as "LLVMMetadataReplaceAllUsesWith"]
+          [replace-type! :as "LLVMDISubprogramReplaceType"]
+          [debug-location :as "LLVMDIBuilderCreateDebugLocation"]
+          [location-column :as "LLVMDILocationGetColumn"]
+          [location-scope :as "LLVMDILocationGetScope"]
+          [location-inlined-at :as "LLVMDILocationGetInlinedAt"]
+          [set-subprogram :as "LLVMSetSubprogram"]
+          [subprogram-of :as "LLVMGetSubprogram"]
+          [line-of :as "LLVMDILocationGetLine"]
+          [line-of :as "LLVMDITypeGetLine"]
+          [line-of :as "LLVMDISubprogramGetLine"]
+          [line-of :as "LLVMDIVariableGetLine"]
+          [scope-file :as "LLVMDIScopeGetFile"]
+          [variable-file :as "LLVMDIVariableGetFile"]
+          [variable-scope :as "LLVMDIVariableGetScope"]
+          [described-variable :as "LLVMDIGlobalVariableExpressionGetVariable"]
+          [described-expression :as "LLVMDIGlobalVariableExpressionGetExpression"]
+          [type-size :as "LLVMDITypeGetSizeInBits"]
+          [type-align :as "LLVMDITypeGetAlignInBits"]
+          [type-offset :as "LLVMDITypeGetOffsetInBits"]
+          [type-flags :as "LLVMDITypeGetFlags"]
+          [type-name :as "LLVMDITypeGetName"]
+          [file-name :as "LLVMDIFileGetFilename"]
+          [file-directory :as "LLVMDIFileGetDirectory"]
+          [file-source :as "LLVMDIFileGetSource"]
+          [node-tag :as "LLVMGetDINodeTag"]
+          [metadata-kind :as "LLVMGetMetadataKind"]
+          [first-record :as "LLVMGetFirstDbgRecord"]
+          [last-record :as "LLVMGetLastDbgRecord"]
+          [next-record :as "LLVMGetNextDbgRecord"]
+          [previous-record :as "LLVMGetPreviousDbgRecord"]
+          [record-kind :as "LLVMDbgRecordGetKind"]
+          [record-location :as "LLVMDbgRecordGetDebugLoc"]
+          [record-value :as "LLVMDbgVariableRecordGetValue"]
+          [record-variable :as "LLVMDbgVariableRecordGetVariable"]
+          [record-expression :as "LLVMDbgVariableRecordGetExpression"]
+          [all-of :as "LLVMGlobalCopyAllMetadata"]
+          [all-of :as "LLVMInstructionGetAllMetadataOtherThanDebugLoc"]
+          [dispose-entries :as "LLVMDisposeValueMetadataEntries"]
+          [entry-kind :as "LLVMValueMetadataEntriesGetKind"]
+          [entry-metadata :as "LLVMValueMetadataEntriesGetMetadata"]
+          [declare-before! :as "LLVMDIBuilderInsertDeclareBefore"]
+          [declare-at-end! :as "LLVMDIBuilderInsertDeclareAtEnd"])

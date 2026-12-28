@@ -1,0 +1,78 @@
+;;; The kinds of debugging metadata, their DWARF tags and flags, and a node as LLVM writes it.
+(module stogir-llvm.llvmc.debug-nodes)
+(import "coil.arraylist" :use [ArrayList])
+(import "coil.primitive" :as p)
+(import "coil.string" :use [StringBuilder format!])
+(import "stogir-llvm.llvmc.ir" :as ir :use [Metadata])
+
+(defn none [] (-> (ptr Metadata)) (p/cast (ptr Metadata) 0))
+(defn none? [(n (ptr Metadata))] (-> bool) (= (p/cast u64 n) 0))
+;; What N is now: another may have come in its place.
+(defn became [(n (ptr Metadata))] (-> (ptr Metadata)) (ir/md-now n))
+
+;; LLVMMetadataKind
+(const MD-STRING 0) (const CONSTANT 1) (const TUPLE 4)
+(const LOCATION 5) (const EXPRESSION 6) (const GLOBAL-VARIABLE-EXPRESSION 7) (const SUBRANGE 9) (const ENUMERATOR 10) (const BASIC-TYPE 11)
+(const DERIVED-TYPE 12) (const COMPOSITE-TYPE 13) (const SUBROUTINE-TYPE 14) (const FILE 15) (const COMPILE-UNIT 16) (const SUBPROGRAM 17)
+(const LEXICAL-BLOCK 18) (const LEXICAL-BLOCK-FILE 19) (const NAMESPACE 20) (const MODULE 21) (const GLOBAL-VARIABLE 24) (const LOCAL-VARIABLE 25)
+(const LABEL 26) (const OBJECTIVE-C-PROPERTY 27) (const IMPORTED-ENTITY 28) (const MACRO 29) (const MACRO-FILE 30) (const SUBRANGE-TYPE 36)
+;; LLVMDbgRecordKind
+(const LABELS 0) (const DECLARES 1) (const GIVES 2)
+;; LLVMDIFlags
+(const FLAG-DECLARED (: 4 u32)) (const FLAG-ARTIFICIAL (: 64 u32)) (const FLAG-OBJECT-POINTER (: 1024 u32)) (const FLAG-VECTOR (: 2048 u32))
+(const FLAG-STATIC-MEMBER (: 4096 u32)) (const FLAG-BIT-FIELD (: 524288 u32))
+;; DWARF's
+(const TAG-ARRAY-TYPE (: 0x01 u32)) (const TAG-CLASS-TYPE (: 0x02 u32)) (const TAG-ENUMERATION-TYPE (: 0x04 u32)) (const TAG-IMPORTED-DECLARATION (: 0x08 u32))
+(const TAG-LABEL (: 0x0a u32)) (const TAG-LEXICAL-BLOCK (: 0x0b u32)) (const TAG-MEMBER (: 0x0d u32)) (const TAG-POINTER-TYPE (: 0x0f u32))
+(const TAG-COMPILE-UNIT (: 0x11 u32)) (const TAG-STRUCTURE-TYPE (: 0x13 u32)) (const TAG-SUBROUTINE-TYPE (: 0x15 u32)) (const TAG-TYPEDEF (: 0x16 u32))
+(const TAG-UNION-TYPE (: 0x17 u32)) (const TAG-INHERITANCE (: 0x1c u32)) (const TAG-MODULE (: 0x1e u32)) (const TAG-MEMBER-POINTER-TYPE (: 0x1f u32))
+(const TAG-SET-TYPE (: 0x20 u32)) (const TAG-SUBRANGE-TYPE (: 0x21 u32)) (const TAG-BASE-TYPE (: 0x24 u32)) (const TAG-ENUMERATOR (: 0x28 u32))
+(const TAG-FILE (: 0x29 u32)) (const TAG-SUBPROGRAM (: 0x2e u32)) (const TAG-VARIABLE (: 0x34 u32)) (const TAG-NAMESPACE (: 0x39 u32))
+(const TAG-IMPORTED-MODULE (: 0x3a u32)) (const TAG-UNSPECIFIED-TYPE (: 0x3b u32)) (const TAG-APPLE-PROPERTY (: 0x4200 u32))
+
+;; ---- as text
+
+;; The names of a kind's parts, in order; `-` is one there is no name for.
+(defn shape [(class i32)] (-> String)
+  (cond (= class LOCATION) "DILocation scope inlinedAt" (= class GLOBAL-VARIABLE-EXPRESSION) "DIGlobalVariableExpression var expr"
+        (= class SUBRANGE) "DISubrange count lowerBound upperBound stride" (= class ENUMERATOR) "DIEnumerator name"
+        (= class BASIC-TYPE) "DIBasicType - - name - -" (= class DERIVED-TYPE) "DIDerivedType file scope name - - baseType extraData annotations"
+        (= class COMPOSITE-TYPE) "DICompositeType file scope name - - baseType elements vtableHolder templateParams identifier discriminator dataLocation associated allocated rank annotations specification bitStride"
+        (= class SUBROUTINE-TYPE) "DISubroutineType - - - - - types" (= class FILE) "DIFile filename directory checksum source"
+        (= class COMPILE-UNIT) "DICompileUnit file producer flags splitDebugFilename enums retainedTypes globals imports macros sysroot sdk"
+        (= class SUBPROGRAM) "DISubprogram file scope name linkageName type unit declaration retainedNodes containingType templateParams thrownTypes annotations targetFuncName"
+        (= class LEXICAL-BLOCK) "DILexicalBlock file scope" (= class LEXICAL-BLOCK-FILE) "DILexicalBlockFile file scope"
+        (= class NAMESPACE) "DINamespace - scope name" (= class MODULE) "DIModule - scope name configMacros includePath apinotes"
+        (= class GLOBAL-VARIABLE) "DIGlobalVariable scope name file type - linkageName declaration templateParams annotations"
+        (= class LOCAL-VARIABLE) "DILocalVariable scope name file type annotations" (= class LABEL) "DILabel scope name file"
+        (= class OBJECTIVE-C-PROPERTY) "DIObjCProperty name file getter setter type" (= class IMPORTED-ENTITY) "DIImportedEntity scope entity name file elements"
+        (= class MACRO) "DIMacro name value" (= class MACRO-FILE) "DIMacroFile file nodes"
+        (= class SUBRANGE-TYPE) "DISubrangeType file scope name - - baseType lowerBound upperBound stride bias"
+        :else (panic "llvmc: metadata of kind {} has no text yet" class)))
+(defstruct Operation [(code u64) (after i64) (name String)])
+(const OPERATIONS [(Operation :code 0x06 :after 0 :name "deref") (Operation :code 0x10 :after 1 :name "constu") (Operation :code 0x11 :after 1 :name "consts")
+  (Operation :code 0x12 :after 0 :name "dup") (Operation :code 0x14 :after 0 :name "over") (Operation :code 0x16 :after 0 :name "swap") (Operation :code 0x18 :after 0 :name "xderef")
+  (Operation :code 0x1a :after 0 :name "and") (Operation :code 0x1b :after 0 :name "div") (Operation :code 0x1c :after 0 :name "minus") (Operation :code 0x1d :after 0 :name "mod")
+  (Operation :code 0x1e :after 0 :name "mul") (Operation :code 0x1f :after 0 :name "neg") (Operation :code 0x20 :after 0 :name "not") (Operation :code 0x21 :after 0 :name "or")
+  (Operation :code 0x22 :after 0 :name "plus") (Operation :code 0x23 :after 1 :name "plus_uconst") (Operation :code 0x24 :after 0 :name "shl") (Operation :code 0x25 :after 0 :name "shr")
+  (Operation :code 0x26 :after 0 :name "shra") (Operation :code 0x27 :after 0 :name "xor") (Operation :code 0x94 :after 1 :name "deref_size") (Operation :code 0x97 :after 0 :name "push_object_address")
+  (Operation :code 0x9f :after 0 :name "stack_value") (Operation :code 0x1000 :after 2 :name "LLVM_fragment") (Operation :code 0x1001 :after 2 :name "LLVM_convert")
+  (Operation :code 0x1002 :after 1 :name "LLVM_tag_offset") (Operation :code 0x1003 :after 1 :name "LLVM_entry_value") (Operation :code 0x1005 :after 1 :name "LLVM_arg")])
+(defn write-expression! [(sb (mut StringBuilder)) (words (ArrayList u64))] (-> void)
+  (push-str! (mut sb) "!DIExpression(")
+  (let [(mut i) 0 (mut left) 0]
+    (while (< i (len words))
+      (when (> i 0) (push-str! (mut sb) ", "))
+      (let [w (get words i) (mut named) false]
+        (when (= left 0)
+          (for [o OPERATIONS] (when (= (.code o) w) (do (set! named true) (set! left (+ (.after o) 1)) (push-str! (mut sb) "DW_OP_") (push-str! (mut sb) (.name o))))))
+        (unless named (format! (mut sb) "{}" w))
+        (set! left (max 0 (- left 1))))
+      (set! i (+ i 1))))
+  (push-str! (mut sb) ")"))
+
+(defn field! [(sb (mut StringBuilder)) (first (mut bool)) (name String)] (-> void)
+  (push-str! (mut sb) (if first "" ", ")) (set! first false) (push-str! (mut sb) name) (push-str! (mut sb) ": "))
+(defn number! [(sb (mut StringBuilder)) (first (mut bool)) (name String) (n u64)] (-> void)
+  (when (!= n 0) (do (field! (mut sb) (mut first) name) (format! (mut sb) "{}" n))))
+(defn word! [(sb (mut StringBuilder)) (first (mut bool)) (name String) (word String)] (-> void) (field! (mut sb) (mut first) name) (push-str! (mut sb) word))

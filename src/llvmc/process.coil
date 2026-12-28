@@ -1,0 +1,84 @@
+;;; A module's code, compiled by the rules of translate/, made to run in this process: what the unit's assembler has,
+;;; laid out as one piece of code and one of data. Only what runs is taken: what is there for a debugger, or for who
+;;; walks the stack, is for a file.
+(module stogir-llvm.llvmc.process)
+(import "coil.alloc" :use [Allocator malloc-allocator])
+(import "coil.arraylist" :use [ArrayList])
+(import "coil.primitive" :as p)
+(import "coil.string" :use [format])
+(import "native.asm" :as asm)
+(import "native-backend.cir" :as native)
+(import "native-backend.native-load" :as native-load)
+(import "native-backend.rt.image" :as image)
+(import "native-backend.rt.jit" :as jit)
+(import "native-backend.target" :as target)
+(import "stogir-llvm.bridge" :as to)
+(import "stogir-llvm.objects" :as objects)
+
+(const NOWHERE 0) (const CODE 1) (const DATA 2)
+;;; `first` and `last` are where in the data the addresses are of what is called before the program and after it.
+(defstruct Called [(first (ArrayList i64)) (last (ArrayList i64))])
+(defstruct Laid [(linked native-load/Linked) (calls Called)
+                 (wanted (ArrayList bool)) (optional (ArrayList bool))]   ; by symbol: whether anything refers to it, and whether it may be nowhere
+                )
+
+(defn part-of [(unit u64) (k i64)] (-> i64)
+  (let [s (asm/sect-at (to/assembler unit) k) flags (cast i64 (.flags s)) type (& flags objects/TYPE)]
+    (cond (= k asm/SEC-TEXT) CODE (< k asm/SEC-COUNT) DATA
+          (to/elf? unit) (cond (or (= (& flags objects/LOADED) 0) (or (= type objects/FRAMES) (= type objects/NOTE)) (= (.sectname s) ".gcc_except_table") (= (.sectname s) ".eh_frame")) NOWHERE
+                               (!= (& flags objects/CODE) 0) CODE :else DATA)
+          (or (= (.segname s) "__DWARF") (= (.segname s) "__LD") (= (.sectname s) "__eh_frame") (= (.sectname s) "__gcc_except_tab")) NOWHERE
+          (!= (& flags 0x80000000) 0) CODE :else DATA)))
+(defn padded! [(bytes (mut (ArrayList u8))) (to i64)] (-> void) (while (!= (% (len bytes) to) 0) (push! (mut bytes) (: 0 u8))))
+
+;;; All is allocated in `a`, which has to last until the code is let go.
+(defn laid [(unit u64) (a (dyn Allocator))] (-> (Result Laid String))
+  (block :done
+    (let [ta (to/assembler unit) (mut im) (image/create a) (mut bases) (ArrayList::new [i64] a) (mut parts) (ArrayList::new [i64] a)
+          (mut addends) (ArrayList::new [i64] a) (mut outside) (ArrayList::new [u64] a) (mut optional) (ArrayList::new [bool] a) (mut wanted) (ArrayList::new [bool] a)
+          (mut calls) (Called :first (ArrayList::new [i64] a) :last (ArrayList::new [i64] a))]
+      (for [k (range 0 (len (.sects ta)))]
+        (let [s (asm/sect-at ta k) b (.data s) part (part-of unit k) align (<< 1 (.align s)) size (max (.zsize s) (.len b))]
+          (push! (mut parts) part)
+          (if (= part NOWHERE) (push! (mut bases) 0)
+              (let [(mut into) (if (= part CODE) (.code im) (.data im))]
+                (when (> size 0)
+                  (do (padded! (mut into) align)
+                      (if (= part CODE) (set! (.code-align im) (max align (.code-align im))) (set! (.data-align im) (max align (.data-align im))))))
+                (push! (mut bases) (len into))
+                (extend! (mut into) (.data b) (.len b))
+                (for [_ (range (.len b) size)] (push! (mut into) (: 0 u8)))
+                (if (= part CODE) (set! (.code im) into) (set! (.data im) into))
+                (let [which (calls-of s)]
+                  (when (!= which 0)
+                    (for [i (range 0 (/ size 8))]
+                      (let [at (+ (get bases k) (* 8 i))] (if (= which 1) (push! (mut (.first calls)) at) (push! (mut (.last calls)) at))))))))))
+      (for [k (range 0 (.nsyms ta))]
+        (let [y (asm/sym-at ta (cast u32 k)) here (and (>= (.sect y) 0) (!= (get parts (.sect y)) NOWHERE))]
+          (image/new-symbol! (mut im) (if (= (.name y) "") (format a ".L.stogir.{}" k) (.name y)))
+          (push! (mut outside) (: 0 u64)) (push! (mut wanted) false)
+          (push! (mut optional) (= (cast i64 (.binding y)) asm/BIND-WEAK))
+          (when here
+            (do (set! (mut (.defined im)) k (+ (get bases (.sect y)) (.off y)))
+                (set! (mut (.in-data im)) k (= (get parts (.sect y)) DATA))))))
+      (for [r (.relocs ta)]
+        (let [part (get parts (.sect r)) kind (cast i64 (.kind r)) at (+ (get bases (.sect r)) (.off r)) symbol (cast i64 (.sym r))]
+          (unless (= part NOWHERE) (set! (mut wanted) symbol true))
+          (cond
+            (= part NOWHERE) (do)
+            (to/each-threads? unit (.sym r))
+              (return-from :done (Err (format a "'{}' is thread-local, which needs an object file" (.name (asm/sym-at ta (.sym r))))))
+            (and (= part DATA) (or (= kind asm/R-ABS64) (= kind (+ objects/OF-FORMAT (if (target/x64?) 1 257)))))
+              (do (image/add-pointer! (mut im) at symbol)
+                  (jit/write64! (.data (.data im)) at (p/cast u64 (.addend r))))
+            :else
+              (let [op (if (= part CODE) (native/carrier target/TRIPLE kind) -1)]
+                (when (< op 0)
+                  (return-from :done (Err (format a "an address of kind {} at {} of section {} cannot be in this process" kind (.off r) (.sectname (asm/sect-at ta (.sect r)))))))
+                (push! (mut (.reloc-at im)) at) (push! (mut (.reloc-symbol im)) symbol) (push! (mut (.reloc-op im)) op)
+                (push! (mut addends) (.addend r))))))
+      (Ok (Laid :linked (native-load/Linked :image im :addends (slice addends) :outside outside :assembly (asm/Asm::new)) :calls calls :wanted wanted :optional optional)))))
+;;; Whether a section lists what is called first (1), or last (2).
+(defn calls-of [(s (ptr asm/Section))] (-> i64)
+  (cond (or (= (.sectname s) "__mod_init_func") (starts-with? (.sectname s) ".init_array")) 1
+        (or (= (.sectname s) "__mod_term_func") (starts-with? (.sectname s) ".fini_array")) 2 :else 0))
