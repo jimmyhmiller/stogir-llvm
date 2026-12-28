@@ -32,6 +32,15 @@ rule mul(x, y) when whole-int and width == 8          =>
 rule mul(x, y) when whole-int and width == 64         =>
   crossed = VADD64(SIMD2(right(x, 64, 32), y, wholes(0xF4)), SIMD2(x, right(y, 64, 32), wholes(0xF4))) ;
   VADD64(SIMD2(x, y, wholes(0xF4)), left(crossed, 64, 32))
+# The upper halves of products. Bytes are multiplied as lanes of 16 bits, those in the lower half of each and then the
+# others, and lanes of 32 bits as those of 64.
+form bytes-high(low, high, m)                         => VOR(right(VMUL16(low, m), 16, 8), VAND(VMUL16(high, m), each-half(0xFF00FF00FF00FF00)))
+rule umulh(x, const n) when whole-int and width == 8  => bytes-high(VAND(x, each-half(0x00FF00FF00FF00FF)), right(x, 16, 8), each-half((n & 255) * each-place(16)))
+rule smulh(x, const n) when whole-int and width == 8  => bytes-high(right-signed(left(x, 16, 8), 16, 8), right-signed(x, 16, 8), each-half(((((n & 255) ^ 128) - 128) & 0xFFFF) * each-place(16)))
+form words-high(low, high)                            => VOR(right(low, 64, 32), VAND(high, each-half(0xFFFFFFFF00000000)))
+rule umulh(x, y) when whole-int and width == 32       => words-high(SIMD2(x, y, wholes(0xF4)), SIMD2(right(x, 64, 32), right(y, 64, 32), wholes(0xF4)))
+rule smulh(x, y) when whole-int and width == 32 and not lacks("sse4.1") => words-high(SIMD2(x, y, 0x528), SIMD2(right(x, 64, 32), right(y, 64, 32), 0x528))
+rule smulh(x, y) when whole-int and width == 32       => sub(sub(umulh(x, y), and(ashr(x, 31), y)), and(ashr(y, 31), x))
 rule umulh(x, y) when whole-int and width == 16       => SIMD2(x, y, wholes(0xE4))
 rule smulh(x, y) when whole-int and width == 16       => SIMD2(x, y, wholes(0xE5))
 
@@ -117,6 +126,8 @@ form compared-as(x, y, w, p) when p == sge            => not-any(above(y, x, w))
 form compared-as(x, y, w, p) when p == slt            => above(y, x, w)
 form compared-as(x, y, w, p)                          => not-any(above(x, y, w))
 
+form wider(w: number, from: number): number           => if from == 32 then 5 else if from == 16 then (if w == 32 then 3 else 4) else if w == 16 then 0 else if w == 32 then 1 else 2
+rule [o O in zext 0x530, sext 0x520] : o(x) when whole-int and whole-int(x) and width > width(x) and not lacks("sse4.1") => SIMD1(x, O | wider(width, width(x)))
 rule zext(x) when whole-int and whole-int(x) and width == 2 * width(x) => by-turns(x, none, width(x))
 rule sext(x) when whole-int and whole-int(x) and width == 2 * width(x) and width < 64 => right-signed(by-turns(x, x, width(x)), width, width(x))
 rule sext(x) when whole-int and whole-int(x) and width == 2 * width(x) => by-turns(x, VCGT32(none, x), 32)
@@ -126,6 +137,7 @@ rule trunc(x) when whole-int and whole-int(x) and width(x) == 16 and width == 8 
 rule trunc(x) when whole-int and whole-int(x) and width(x) == 32 and width == 16 => few = right-signed(left(x, 32, 16), 32, 16) ; SIMD2(few, few, wholes(0x6B))
 rule trunc(x) when whole-int and whole-int(x) and width(x) == 64 and width == 32 => in-order32(x, 0x88)
 
+rule abs(x, _) when whole-int and width <= 32 and not lacks("ssse3") => SIMD1(x, if width == 8 then 0x51C else if width == 16 then 0x51D else 0x51E)
 rule abs(x, _) when whole-int                         => below = compared-as(x, none, width, slt) as out ; sub(xor(x, below), below)
 # (SSE4.1 has them for every width but 64 bits.)
 rule [o O in smin 0x38, smax 0x3C] : o(x, y) when whole-int and width == 8 and not lacks("sse4.1") => SIMD2(x, y, of-41(O))
@@ -143,6 +155,17 @@ form kept-within(x: value, r: value, over: value): value => select(icmp(over, 0,
 rule sadd-sat(x, y) when whole-int                    => r = add(x, y) ; kept-within(x, r, and(xor(x, r), xor(y, r)))
 rule ssub-sat(x, y) when whole-int                    => r = sub(x, y) ; kept-within(x, r, and(xor(x, y), xor(x, r)))
 
+# SSSE3 looks up sixteen bytes at once: by four bits of each, and by where they are to come from.
+form sixteen(low: number, high: number): word         => VPACK64(BITCAST:F64(low), BITCAST:F64(high))
+form looked-up(table, at)                             => SIMD2(table, at, 0x500)
+form in-bytes(x, low: number)                         => looked-up(x, sixteen(low, low + 0x0808080808080808))
+form by-fours(x: value, low: word, high: word): value => VOR(looked-up(low, and(x, 15)), looked-up(high, and(lshr(x, 4), 15))) as x
+rule ctpop(x) when whole-int and width == 8 and not lacks("ssse3") =>
+  table = sixteen(0x0302020102010100, 0x0403030203020201) ; VADD8(looked-up(table, and(x, 15)), looked-up(table, and(lshr(x, 4), 15)))
+rule bitreverse(x) when whole-int and width == 8 and not lacks("ssse3") =>
+  by-fours(x, sixteen(0xE060A020C0408000, 0xF070B030D0509010), sixteen(0x0E060A020C040800, 0x0F070B030D050901))
+rule bswap(x) when whole-int and not lacks("ssse3")   =>
+  in-bytes(x, if width == 16 then 0x0607040502030001 else if width == 32 then 0x0405060700010203 else 0x0001020304050607)
 # The bits of each two, four and eight, and the bytes' together.
 rule ctpop(x) when whole-int and width == 8           =>
   a = sub(x, and(lshr(x, 1), 0x55)) ; b = add(and(a, 0x33), and(lshr(a, 2), 0x33)) ; and(add(b, lshr(b, 4)), 0x0F)
@@ -185,6 +208,22 @@ rule fabs(x) when whole-real                          => VANDNOT(tops(width), x)
 rule copysign(x, y) when whole-real                   => bitwise(tops(width), y, x)
 rule [o in fma, fmuladd] : o(x, y, z) when whole-real and not lacks("fma") => SIMD-ON2(z, x, y, 0x5B8 | (if width == 64 then 0x200000 else 0))
 rule fmuladd(x, y, z) when whole-real                 => fadd(fmul(x, y), z)
+# To a whole number: to the nearest, by how the machine is told to round with a fault for what is lost and without, down,
+# up and towards nothing. Away from nothing is that with nearly a half added.
+form rounded(x, w: number, n: number)                 => SIMD1(x, with-byte(if w == 64 then 0x909 else 0x908, n))
+rule [o N in roundeven 8, rint 4, nearbyint 12, floor 9, ceil 10, ftrunc 11] : o(x) when whole-real and not lacks("sse4.1") => rounded(x, width, N)
+rule round(x) when whole-real and not lacks("sse4.1") =>
+  half = VOR(VAND(x, tops(width)), each-half(if width == 64 then 0x3FDFFFFFFFFFFFFF else 0x3EFFFFFF3EFFFFFF)) as out ; rounded(fadd(x, half), width, 11)
+# Of two that are the same the machine gives the second, and of nothing with a sign and without too; and the second
+# if either is no number. So both ways round, together.
+rule minimum(x, y) when whole-real                    => VOR(SIMD2(x, y, reals-of(width, 0x5D)), SIMD2(y, x, reals-of(width, 0x5D)))
+rule maximum(x, y) when whole-real                    =>
+  a = SIMD2(x, y, reals-of(width, 0x5F)) ; differ = VXOR(a, SIMD2(y, x, reals-of(width, 0x5F))) ; fsub(VOR(a, differ) as out, differ as out)
+# The one of two that a comparison of them says is what the machine gives, as it gives the second where neither is less.
+rule select(fcmp(a, b), a, b) when whole-real and predicate == olt => SIMD2(a, b, reals-of(width, 0x5D))
+rule select(fcmp(a, b), b, a) when whole-real and predicate == ogt => SIMD2(b, a, reals-of(width, 0x5D))
+rule select(fcmp(a, b), a, b) when whole-real and predicate == ogt => SIMD2(a, b, reals-of(width, 0x5F))
+rule select(fcmp(a, b), b, a) when whole-real and predicate == olt => SIMD2(b, a, reals-of(width, 0x5F))
 # The machine gives its second operand if either is no number: that is `x`, for
 # which there is `y` if it is the one that is none.
 rule [o O in maxnum 0x5F, minnum 0x5D] : o(x, y) when whole-real => bitwise(real-asked(x, x, width, 3), y, SIMD2(y, x, reals-of(width, O)))
@@ -195,6 +234,24 @@ rule fptosi(x) when whole-int and whole-real(x) and width == 32 and width(x) == 
 rule fptosi(x) when whole-int and whole-real(x) and width == 32 and width(x) == 64 => SIMD1(x, 0x1E6)
 rule sitofp(x) when whole-real and whole-int(x) and width(x) == 32 and width == 32 => SIMD1(x, 0x5B)
 rule sitofp(x) when whole-real and whole-int(x) and width(x) == 32 and width == 64 => SIMD1(x, 0x2E6)
+# Without a sign: each half of the bits is put into a real that is as large as its lowest bit is worth, less that much again.
+rule uitofp(x) when whole-real and whole-int(x) and width(x) == 32 and width == 64 =>
+  fsub(by-turns(x, each-half(0x4330000043300000), 32) as out, each-half(0x4330000000000000) as out)
+rule uitofp(x) when whole-real and whole-int(x) and width(x) == 32 and width == 32 =>
+  low = VOR(VAND(x, each-half(0x0000FFFF0000FFFF)), each-half(0x4B0000004B000000)) as out ;
+  high = VOR(right(x, 32, 16), each-half(0x5300000053000000)) as out ;
+  fadd(fsub(high, each-half(0x5300008053000080) as out), low)
+form of-halves(x, high, less: number, t: type): value =>
+  fadd(fsub(high as t, each-half(less) as t), VOR(VAND(x, each-half(0x00000000FFFFFFFF)), each-half(0x4330000000000000)) as t)
+rule uitofp(x) when whole-real and whole-int(x) and width(x) == 64 and width == 64 =>
+  of-halves(x, VOR(right(x, 64, 32), each-half(0x4530000000000000)), 0x4530000000100000, out)
+rule sitofp(x) when whole-real and whole-int(x) and width(x) == 64 and width == 64 =>
+  of-halves(x, VXOR(right(x, 64, 32), each-half(0x4530000080000000)), 0x4530000080100000, out)
+# One narrower than 32 bits is a number of 32 that has its sign.
+rule [o S in sitofp sext, uitofp zext] : o(x) when whole-real and whole-int(x) and width(x) < 32 => sitofp:out(S:ints(x, 32)(x))
+# From two to the 31st on, less that: the first try has only its top bit then.
+rule fptoui(x) when whole-int and whole-real(x) and width == 32 =>
+  low = fptosi:out(x) ; high = fptosi:out(fsub(x, each-half(if width(x) == 64 then 0x41E0000000000000 else 0x4F0000004F000000) as x)) ; or(low, and(high, ashr(low, 31)))
 
 # ---- lanes
 rule splat(x) when packed and width == 32 and not real => in-order32(VANY64(double-bits(x)), 0)
@@ -217,3 +274,9 @@ form bits-mask(x, n, w)                               =>
 form moved-down(x, n: number)                         => SIMD1(x, by-number(64, 3, n))
 form together(x, y, n: number) when n == 8            => SIMD2(x, y, wholes(0x6C))
 form together(x, y, n)                                => VOR(VAND(x, low-bytes(n)), SIMD1(y, by-number(64, 7, n)))
+
+# ---- memory by a mask
+# What a mask leaves is not looked at, and may be where nothing can be read.
+form masked-whole(t: type): test         => vector(t) and power(lanes(t)) and width(t) >= 32 and (width(t) * lanes(t) == 128 or width(t) * lanes(t) == 256) and not lacks("avx")
+rule masked-load(p, m, y) when masked-whole(out) => select(m, vmaskload:out(p, sext:ints(out, width)(m)), y)
+rule masked-store(x, p, m) when masked-whole(x)  => vmaskstore(p, sext:ints(x, width(x))(m), x) ; nothing

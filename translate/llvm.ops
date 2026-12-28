@@ -435,3 +435,7 @@ op x86-sha256rnds2 "llvm.x86.sha256rnds2" (x, y, k)
 op gf2p8mulb "llvm.x86.vgf2p8mulb.128 llvm.x86.vgf2p8mulb.256 llvm.x86.vgf2p8mulb.512" (x, y) piecewise
 op gf2p8affineqb "llvm.x86.vgf2p8affineqb.128 llvm.x86.vgf2p8affineqb.256 llvm.x86.vgf2p8affineqb.512" (x, y, n) piecewise
 op gf2p8affineinvqb "llvm.x86.vgf2p8affineinvqb.128 llvm.x86.vgf2p8affineinvqb.256 llvm.x86.vgf2p8affineinvqb.512" (x, y, n) piecewise
+# Sixty-four bytes at once, which are asked for by name alone: those a mask says, side by side, and any for each.
+op compress-bytes "llvm.x86.avx512.mask.compress.v64i8" (x, y, mask)
+op compress-by 209 (x, y, bits)
+op bytes-anywhere "llvm.x86.avx512.permvar.qi.512" (x, at)

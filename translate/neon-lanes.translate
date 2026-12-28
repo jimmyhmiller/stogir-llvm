@@ -25,6 +25,10 @@ rule mul(x, y) when whole-int and width == 64 =>
   high = SIMD1(SIMD1(crossed, misc(1, 2, 2)), by-number(0, 64 + 32, 0x0A)) ;
   VADD64(high, SIMD2(SIMD1(x, 0x0EA12800), SIMD1(y, 0x0EA12800), 0x2EA0C000))
 
+# The upper halves of products twice as wide, of the low lanes and of the high ones.
+rule [o U in umulh 0x20000000, smulh 0] : o(x, y) when whole-int and width <= 32 =>
+  at = U | (lane-size(width) << 22) ; SIMD2(SIMD2(x, y, 0x0E20C000 | at), SIMD2(x, y, 0x4E20C000 | at), 0x4E005800 | (lane-size(width) << 22))
+
 # By the same number in every lane, or by each its own, which goes the other way
 # below zero.
 rule shl(x, const n) when whole-int and n < width         => SIMD1(x, by-number(0, width + n, 0x0A))

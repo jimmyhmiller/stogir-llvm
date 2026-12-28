@@ -100,6 +100,7 @@ record Attributes {
   captures: u32 = llvm::attribute("captures");
   dead-on-return: u32 = llvm::attribute("dead_on_return");
   naked: u32 = llvm::attribute("naked");
+  strictfp: u32 = llvm::attribute("strictfp");
 }
 construct Attributes as attributes();
 # All of LLVM's numbers that are found by a name. They are the same for every
@@ -623,6 +624,12 @@ fn combine(op: i32, a: i64, b: i64, w: i64) -> i64 =
                                     op == llvm::LLVMAdd => a + b; else => a - b; }), w));
 fn same?(s: ref[State], n: ref[Node], j: i64, k: i64) -> bool =
   if(made?(n), given-operand(n, j).at == given-operand(n, k).at, llvm::LLVMGetOperand(n.inst, as[u32](j)) == llvm::LLVMGetOperand(n.inst, as[u32](k)));
+# The same of an operand of `m`, which made an operand of `n`, and one of `n`'s own.
+fn same-as?(s: ref[State], m: ref[Node], j: i64, n: ref[Node], k: i64) -> bool = choose {
+  made?(m) and made?(n) => given-operand(m, j).at == given-operand(n, k).at;
+  made?(m) or made?(n) => false;
+  else => llvm::LLVMGetOperand(m.inst, as[u32](j)) == llvm::LLVMGetOperand(n.inst, as[u32](k));
+};
 fn constant(s: ref[State], n: ref[Node], k: i64) -> i64 =
   if(made?(n), known(s, operand(s, n, k)), spread(s, llvm::LLVMGetOperand(n.inst, as[u32](k))));
 fn known?(s: ref[State], x: Held) -> bool =

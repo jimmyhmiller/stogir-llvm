@@ -61,6 +61,84 @@ def operations():
         ops['maddubs 256']=('<16 x i16>','<32 x i8>','%r = call <16 x i16> @llvm.x86.avx2.pmadd.ub.sw(<32 x i8> %a, <32 x i8> %b)')
         ops['maddwd 256']=('<8 x i32>','<16 x i16>','%r = call <8 x i32> @llvm.x86.avx2.pmadd.wd(<16 x i16> %a, <16 x i16> %b)')
         ops['any lane of 8 (vpermd)']=('<8 x i32>','<8 x i32>','%r = call <8 x i32> @llvm.x86.avx2.permd(<8 x i32> %a, <8 x i32> %b)')
+    return {**ops, **of_reals(), **of_whole_numbers()}
+
+
+def of_reals():
+    """On reals, made of the bits of whole numbers: of either sign, from 2 up to 32, and none is not a number."""
+    ops = {}
+    for n, w in ((4, 32), (8, 32), (2, 64), (4, 64)):
+        i, t = f"i{w}", "float" if w == 32 else "double"
+        v, g = f"<{n} x {t}>", f"<{n} x {i}>"
+        every = lambda k: "<" + ", ".join(f"{i} {k}" for _ in range(n)) + ">"
+        kept, set_ = (0x81FFFFFF, 0x40000000) if w == 32 else (0x803FFFFFFFFFFFFF, 0x4000000000000000)
+        real = lambda x: f"%m{x} = and {g} %{x}, {every(kept)}\n %o{x} = or {g} %m{x}, {every(set_)}\n %r{x} = bitcast {g} %o{x} to {v}\n "
+        f, one, two = f"v{n}f{w}", real("a"), real("a") + real("b")
+        for o in ("fadd", "fsub", "fmul", "fdiv"): ops[f"{o} {v}"] = (v, g, two + f"%r = {o} {v} %ra, %rb")
+        ops[f"fneg {v}"] = (v, g, one + f"%r = fneg {v} %ra")
+        for o in ("fabs", "sqrt", "floor", "ceil", "trunc", "rint", "nearbyint", "roundeven", "round"):
+            given = "%pa" if o == "sqrt" else "%ra"
+            ops[f"{o} {v}"] = (v, g, one + (f"%pa = call {v} @llvm.fabs.{f}({v} %ra)\n " if o == "sqrt" else "") + f"%r = call {v} @llvm.{o}.{f}({v} {given})")
+        for o in ("minnum", "maxnum", "minimum", "maximum", "copysign"): ops[f"{o} {v}"] = (v, g, two + f"%r = call {v} @llvm.{o}.{f}({v} %ra, {v} %rb)")
+        for o in ("oeq", "ogt", "olt", "ole", "une", "ult", "uge", "ord", "one", "ueq"):
+            ops[f"fcmp {o} {v} mask"] = (g, g, two + f"%c = fcmp {o} {v} %ra, %rb\n %r = sext <{n} x i1> %c to {g}")
+            ops[f"fcmp {o} {v} bits"] = (f"i{n}", g, two + f"%c = fcmp {o} {v} %ra, %rb\n %r = bitcast <{n} x i1> %c to i{n}")
+            ops[f"fcmp {o} {v} select"] = (v, g, two + f"%c = fcmp {o} {v} %ra, %rb\n %r = select <{n} x i1> %c, {v} %ra, {v} %rb")
+        for to in ("i32", "i64"):
+            for o in ("fptosi", "fptoui"):
+                of = f"%pa = call {v} @llvm.fabs.{f}({v} %ra)\n " if o == "fptoui" else ""
+                ops[f"{o} {v} {to}"] = (f"<{n} x {to}>", g, one + of + f"%r = {o} {v} {'%pa' if of else '%ra'} to <{n} x {to}>")
+            ops[f"fptosi.sat {v} {to}"] = (f"<{n} x {to}>", g, one + f"%r = call <{n} x {to}> @llvm.fptosi.sat.v{n}{to}.{f}({v} %ra)")
+        for of in ("i8", "i16", "i32", "i64"):
+            for o in ("sitofp", "uitofp"): ops[f"{o} {n} x {of} {t}"] = (v, f"<{n} x {of}>", f"%r = {o} <{n} x {of}> %a to {v}")
+        # Of powers of two, that come out the same in whatever order.
+        exact = f"%m = and {g} %a, {every(0x81800000 if w == 32 else 0x8030000000000000)}\n %o = or {g} %m, {every(set_)}\n %ra = bitcast {g} %o to {v}\n "
+        for o in ("fadd", "fmul"):
+            ops[f"reduce {o} {v}"] = (t, g, exact + f"%r = call reassoc {t} @llvm.vector.reduce.{o}.{f}({t} {'0.0' if o == 'fadd' else '1.0'}, {v} %ra)")
+        for o in ("fmin", "fmax"): ops[f"reduce {o} {v}"] = (t, g, one + f"%r = call {t} @llvm.vector.reduce.{o}.{f}({v} %ra)")
+        ops[f"splat of memory {v}"] = (v, g, f"%e = load {t}, ptr %y, align 1\n %i = insertelement {v} poison, {t} %e, i64 0\n %r = shufflevector {v} %i, {v} poison, <{n} x i32> zeroinitializer")
+        if w == 32: ops[f"fpext {v}"] = (f"<{n} x double>", g, one + f"%r = fpext {v} %ra to <{n} x double>")
+        else: ops[f"fptrunc {v}"] = (f"<{n} x float>", g, one + f"%r = fptrunc {v} %ra to <{n} x float>")
+    return ops
+
+
+def of_whole_numbers():
+    """More of whole numbers: counts, turns, other widths, all lanes made one, and lanes in the orders that are common."""
+    ops = {}
+    for n, w in ((16, 8), (32, 8), (8, 16), (16, 16), (4, 32), (8, 32), (2, 64), (4, 64)):
+        t = f"i{w}"
+        v, m = f"<{n} x {t}>", f"v{n}i{w}"
+        every = lambda k: "<" + ", ".join(f"{t} {k}" for _ in range(n)) + ">"
+        order = lambda lanes: f"<{len(lanes)} x i32> <" + ", ".join(f"i32 {k}" for k in lanes) + ">"
+        for o in ("ctpop", "bswap", "bitreverse"):
+            if o != "bswap" or w > 8: ops[f"{o} {v}"] = (v, v, f"%r = call {v} @llvm.{o}.{m}({v} %a)")
+        for o in ("ctlz", "cttz", "abs"): ops[f"{o} {v}"] = (v, v, f"%r = call {v} @llvm.{o}.{m}({v} %a, i1 false)")
+        for k in (1, w // 4, w // 2): ops[f"turned {k} {v}"] = (v, v, f"%r = call {v} @llvm.fshl.{m}({v} %a, {v} %a, {v} {every(k)})")
+        ops[f"turned var {v}"] = (v, v, f"%r = call {v} @llvm.fshl.{m}({v} %a, {v} %a, {v} %b)")
+        ops[f"fshl 3 {v}"] = (v, v, f"%r = call {v} @llvm.fshl.{m}({v} %a, {v} %b, {v} {every(3)})")
+        for o in ("add", "and", "or", "xor", "umax", "umin", "smax", "smin", "mul"): ops[f"reduce {o} {v}"] = (t, v, f"%r = call {t} @llvm.vector.reduce.{o}.{m}({v} %a)")
+        for to in (16, 32, 64):
+            if to > w and n * to <= 256:
+                for o in ("zext", "sext"): ops[f"{o} {v} i{to}"] = (f"<{n} x i{to}>", v, f"%r = {o} {v} %a to <{n} x i{to}>")
+        for to in (8, 16, 32):
+            if to < w: ops[f"trunc {v} i{to}"] = (f"<{n} x i{to}>", v, f"%r = trunc {v} %a to <{n} x i{to}>")
+        ops[f"mul by 10 {v}"] = (v, v, f"%r = mul {v} %a, {every(10)}")
+        if w < 64:
+            ops[f"udiv 10 {v}"] = (v, v, f"%r = udiv {v} %a, {every(10)}")
+            ops[f"sdiv 7 {v}"] = (v, v, f"%r = sdiv {v} %a, {every(7)}")
+        orders = {"backward": [n - 1 - i for i in range(n)], "by turns low": [i // 2 + n * (i % 2) for i in range(n)], "by turns high": [n // 2 + i // 2 + n * (i % 2) for i in range(n)],
+                  "even": [2 * i for i in range(n)], "odd": [2 * i + 1 for i in range(n)], "each two turned": [i ^ 1 for i in range(n)], "halves turned": [(i + n // 2) % n for i in range(n)],
+                  "along by one": [(i + 1) % n for i in range(n)], "even of both": [i - i % 2 + n * (i % 2) for i in range(n)], "blended": [i + n * (i % 2) for i in range(n)], "last in all": [n - 1] * n}
+        for name, lanes in orders.items(): ops[f"{name} {v}"] = (v, v, f"%r = shufflevector {v} %a, {v} %b, {order(lanes)}")
+        ops[f"lane put in {v}"] = (v, v, f"%r = insertelement {v} %a, {t} %k, i64 {n - 1}")
+        ops[f"lane anywhere {v}"] = (t, v, f"%j = and {t} %k, {n - 1}\n %r = extractelement {v} %a, {t} %j")
+        ops[f"any lane set {v}"] = ("i8", v, f"%m = and {v} %a, %b\n %c = icmp ne {v} %m, zeroinitializer\n %d = call i1 @llvm.vector.reduce.or.v{n}i1(<{n} x i1> %c)\n %r = zext i1 %d to i8")
+        ops[f"all lanes same {v}"] = ("i8", v, f"%c = icmp eq {v} %a, %b\n %d = call i1 @llvm.vector.reduce.and.v{n}i1(<{n} x i1> %c)\n %r = zext i1 %d to i8")
+        ops[f"how many same {v}"] = ("i64", v, f"%c = icmp eq {v} %a, %b\n %d = bitcast <{n} x i1> %c to i{n}\n %e = zext i{n} %d to i64\n %r = call i64 @llvm.ctpop.i64(i64 %e)")
+        if w >= 32:
+            ops[f"masked load {v}"] = (v, v, f"%c = icmp sgt {v} %a, %b\n %r = call {v} @llvm.masked.load.{m}.p0(ptr %y, i32 1, <{n} x i1> %c, {v} zeroinitializer)")
+            ops[f"masked store {v}"] = ("i64", v, f"%c = icmp sgt {v} %a, %b\n call void @llvm.masked.store.{m}.p0({v} %a, ptr %out, i32 1, <{n} x i1> %c)\n %r = load i64, ptr %out, align 1")
+            ops[f"gather {v}"] = (v, v, f"%j = and {v} %b, {every(3)}\n %g = getelementptr {t}, ptr %x, {v} %j\n %r = call {v} @llvm.masked.gather.{m}.v{n}p0(<{n} x ptr> %g, i32 1, <{n} x i1> <{', '.join(['i1 true'] * n)}>, {v} poison)")
     return ops
 
 
@@ -90,8 +168,19 @@ def more_operations(R):
 
 
 def declared(body):
-    for result, name, given in set(re.findall(r'(<[^>]*>|i\d+|void) (@llvm[\w.]+)\(([^)]*)\)', body)):
-        yield f"declare {result} {name}(" + ", ".join(re.sub(r' (%\w+|\d+|false)$', '', a.strip()) for a in re.split(r', (?=<|i\d|ptr)', given)) + ")"
+    """What is called, with the types it is given."""
+    said = []
+    for m in re.finditer(r"call (?:reassoc )?(<[^>]*>|\w+) (@llvm[\w.]+)\(", body):
+        depth, at, start, parts = 1, m.end(), m.end(), []
+        while depth:
+            c = body[at]
+            depth += (c in "(<[") - (c in ")>]")
+            if not depth or (c == "," and depth == 1):
+                parts.append(body[start:at].strip())
+                start = at + 1
+            at += 1
+        said.append(f"declare {m[1]} {m[2]}({', '.join(re.match(r'<[^>]*>|[a-z0-9]+', a)[0] for a in parts)})")
+    return dict.fromkeys(said)
 
 
 def function(name, i, answer, given, body):
@@ -137,14 +226,14 @@ def compared(folder, cpu, seed):
     names, file = list(ops), folder / f"{cpu}.ll"
     file.write_text(program(ops, R))
     ours, clangs = for_machine(cpu)
-    subprocess.run([clang, "-O1", *clangs, "-w", file, "-o", folder / f"{cpu}-clang"], check=True)
+    subprocess.run([clang, "-O1", *clangs, "-w", file, "-o", folder / f"{cpu}-clang", "-lm"], check=True)
     want = subprocess.run([folder / f"{cpu}-clang"], capture_output=True, check=True).stdout
     assert len(want) == len(names) * ROUNDS * 64
     said = []
     for level in ("-O0", "-O1", "-O2", "-O3"):
         exe = folder / f"{cpu}{level}"
         subprocess.run([tool, level, *ours, file, "-o", f"{exe}.o"], check=True)
-        subprocess.run([clang, f"{exe}.o", "-o", exe], check=True)
+        subprocess.run([clang, f"{exe}.o", "-o", exe, "-lm"], check=True)
         ran = subprocess.run([exe], capture_output=True)
         wrong = {names[at // 64 // ROUNDS] for at in range(0, len(want), 64) if ran.stdout[at:at + 64] != want[at:at + 64]}
         said.append((len(wrong) + (ran.returncode != 0), f"{cpu or platform.machine()} {level}: {len(names)} operations, {len(wrong)} wrong" + "".join(f"\n  {w}" for w in sorted(wrong)[:12])
@@ -163,17 +252,19 @@ def instructions(command, made):
 
 def counted(folder):
     ours, clangs = for_machine(MACHINES[-1])
-    found = []
-    for name, (answer, given, body) in operations().items():
-        file = folder / "one.ll"
+    def one(at):
+        k, (name, (answer, given, body)) = at
+        file, a_, b_ = folder / f"{k}.ll", folder / f"{k}a.o", folder / f"{k}b.o"
         lane = re.search(r'x (i\d+)', given)[1]
         file.write_text("\n".join(declared(body)) + f"\ndefine void @f(ptr %x, ptr %y, ptr %out, {lane} %k) {{\n %a = load {given}, ptr %x, align 1\n %b = load {given}, ptr %y, align 1\n {body}\n store {answer} %r, ptr %out, align 1\n ret void\n}}\n")
-        a = instructions([tool, "-O3", *ours, file, "-o", folder / "a.o"], folder / "a.o")
-        b = instructions([clang, "-O3", *clangs, "-w", "-c", file, "-o", folder / "b.o"], folder / "b.o")
-        found.append((name, a, b))
-    for name, a, b in sorted(found, key=lambda f: -((f[1] or 9999) / f[2])):
-        if a is None or a > b + 1:
-            print(f"{'none' if a is None else a:>5} {b:>4}  {name}")
+        a = instructions([tool, "-O3", *ours, file, "-o", a_], a_)
+        b = instructions([clang, "-O3", *clangs, "-w", "-c", file, "-o", b_], b_)
+        return name, a, b
+    with futures.ThreadPoolExecutor(os.cpu_count()) as crew:
+        found = list(crew.map(one, enumerate(operations().items())))
+    for name, a, b in sorted(found, key=lambda f: -((f[1] or 9999) / (f[2] or 1))):
+        if a is None or b is None or a > b + 1:
+            print(f"{'none' if a is None else a:>5} {b or 'none':>4}  {name}")
 
 
 with tempfile.TemporaryDirectory() as where:

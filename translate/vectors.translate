@@ -54,6 +54,23 @@ rule inttoptr(x) when packed(x)                           => zext:out(x)
 rule [o P in smax sgt, smin slt, umax ugt, umin ult] : o(x, y) when vector => select(icmp(x, y, P), x, y)
 rule [o P Q in scmp sgt slt, ucmp ugt ult] : o(x, y) when vector and not mask(x) => sub(zext:out(icmp(x, y, P)), zext:out(icmp(x, y, Q)))
 
+# By a number that is known: the upper half of a product by one over it, which is taken a little too large, and more of
+# it moved away. Where that number would have a bit more than a lane has, what is lost by leaving that bit out is added again.
+form log-of(n: number): number when n <= 1                => 0
+form log-of(n)                                            => 1 + log-of(n / 2)
+form one-over(n: number, w: number): number               => (1 << (w + log-of(n))) / n + 1
+form near-enough(n: number, w: number): test              => one-over(n, w) * n - (1 << (w + log-of(n))) <= (1 << log-of(n))
+form known-divisor(n: number, t: type): test              => whole-int(t) and width(t) <= 32 and n > 1 and n < (if width(t) == 32 then 0x20000000 else 1 << (width(t) - 1))
+rule udiv(x, const n) when known-divisor(n, out) and power(n) => lshr(x, log-of(n))
+rule urem(x, const n) when known-divisor(n, out) and power(n) => and(x, n - 1)
+rule udiv(x, const n) when known-divisor(n, out) and near-enough(n, width) => lshr(umulh(x, one-over(n, width)), log-of(n))
+rule udiv(x, const n) when known-divisor(n, out)          =>
+  up = 1 + log-of(n) ; high = umulh(x, (((1 << up) - n) << width) / n + 1) ; lshr(add(high, lshr(sub(x, high), 1)), up - 1)
+rule sdiv(x, const n) when known-divisor(n, out) and power(n) => ashr(add(x, lshr(ashr(x, width - 1), width - log-of(n))), log-of(n))
+rule sdiv(x, const n) when known-divisor(n, out)          =>
+  up = 1 + log-of(n) ; sub(ashr(add(x, smulh(x, 1 + (1 << (width + up - 1)) / n - (1 << width))), up - 1), ashr(x, width - 1))
+rule [o D in urem udiv, srem sdiv] : o(x, const n) when known-divisor(n, out) => sub(x, mul(D(x, n), n))
+
 rule cttz(x, _) when whole-int                            => ctpop(and(sub(x, 1), xor(x, -1)))
 rule fshl(x, y, const n) when whole-int and n % width == 0 => x
 rule fshr(x, y, const n) when whole-int and n % width == 0 => y

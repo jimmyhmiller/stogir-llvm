@@ -7,6 +7,7 @@
 library
 
 use "native.cir-ops" as cop;
+use "stogir-llvm.features" as features;
 use "stogir-llvm.held" as held;
 
 fn simd1(s: ref[held::State], a: u32, what: i64) -> u32 = held::emit(s, cop::OP-SIMD1, cop::T-V128, a, held::NO-WORD, held::NO-WORD, what, 0);
@@ -21,6 +22,8 @@ const ORDER-32 = 0x170;
 const ORDER-LOW = 0x370;         # of the four lanes of 16 bits in the low half
 const ORDER-HIGH = 0x270;
 const TWO-AND-TWO = 0xC6;        # two lanes of 32 bits of one, and two of another
+const LOOK-UP = 0x500;           # pshufb: any byte for each, or a zero, which SSSE3 has
+const WHICH-16 = 0x90E;          # pblendw: of two, lanes of 16 bits where they are, which SSE4.1 has
 const BYTES-DOWN = 0x173 | (3 << 22) | (1 << 25);
 const BYTES-UP = 0x173 | (7 << 22) | (1 << 25);
 const PLACES-DOWN = 0x171 | (2 << 22) | (1 << 25);
@@ -50,12 +53,20 @@ fn of-each(s: ref[held::State], from: mut[list[u32]], order: mut[list[i64]]) -> 
   bind { var r = held::NO-WORD; } {
     for t in range(0, len(from)) {
       when(any k in range(0, 16) : order[k] >= 0 and order[k] / 16 == t) {
-        bind { kept = both(s, cop::OP-VAND, bytes-of(s, from[t], borrow(order), t), bytes-from(s, borrow(order), t)); } {
+        bind { kept = if(features::lacks(s, "ssse3"), both(s, cop::OP-VAND, bytes-of(s, from[t], borrow(order), t), bytes-from(s, borrow(order), t)),
+                                                      looked-up(s, from[t], borrow(order), t)); } {
           set r = if(r == held::NO-WORD, kept, both(s, cop::OP-VOR, r, kept));
         };
       };
     };
     r;
+  };
+}
+# Bytes of `x`, which is register `t`, and zeros where the order says none of it.
+fn looked-up(s: ref[held::State], x: u32, order: mut[list[i64]], t: i64) -> u32 {
+  bind { var at = list[i64]; } {
+    for k in range(0, 16) { push!(borrow(at), if(order[k] >= 0 and order[k] / 16 == t, order[k] % 16, 0x80)); };
+    bind { r = simd2(s, x, of-numbers(s, borrow(at), 8), LOOK-UP); } { free!(borrow(at)); r; };
   };
 }
 fn bytes-from(s: ref[held::State], order: mut[list[i64]], t: i64) -> u32 {
@@ -92,6 +103,12 @@ fn two-so(s: ref[held::State], from: mut[list[u32]], order: mut[list[i64]], x: i
     when(made == held::NO-WORD and lanes?(borrow(order), 4) and halves?(borrow(order), x, y)) {
       set made = simd2(s, from[x], from[y], with-byte(TWO-AND-TWO, order-byte(borrow(order), 4, 0)));
     };
+    when(made == held::NO-WORD and lanes?(borrow(order), 2) and (all k in range(0, 16) : order[k] < 0 or order[k] % 16 == k) and not(features::lacks(s, "sse4.1"))) {
+      bind { var which = 0; } {
+        for j in range(0, 8) { when(max(order[2 * j], order[2 * j + 1]) / 16 == y) { set which = which | (1 << j); }; };
+        set made = simd2(s, from[x], from[y], with-byte(WHICH-16, which));
+      };
+    };
     for n in range(1, 16) {
       when(made == held::NO-WORD and across?(borrow(order), x, y, n)) {
         set made = both(s, cop::OP-VOR, simd1(s, from[x], with-byte(BYTES-DOWN, n)), simd1(s, from[y], with-byte(BYTES-UP, 16 - n)));
@@ -126,6 +143,7 @@ fn bytes-of(s: ref[held::State], x: u32, order: mut[list[i64]], t: i64) -> u32 {
     bind { r = choose {
       (all k in range(0, 16) : own[k] < 0 or own[k] == k) => x;
       lanes?(borrow(own), 4) => simd1(s, x, with-byte(ORDER-32, order-byte(borrow(own), 4, 0)));
+      not(features::lacks(s, "ssse3")) and not(easy?(borrow(own))) => looked-up(s, x, borrow(own), 0);
       lanes?(borrow(own), 2) => bind { var places = list[i64]; } {
         for j in range(0, 8) { push!(borrow(places), lane-at(borrow(own), 2, j)); };
         bind { w = places-of(s, x, borrow(places)); } { free!(borrow(places)); w; };
@@ -135,6 +153,12 @@ fn bytes-of(s: ref[held::State], x: u32, order: mut[list[i64]], t: i64) -> u32 {
       else => in-four(s, x, borrow(own));
     }; } { free!(borrow(own)); r; };
   };
+}
+# Whether one instruction that asks for no vector of numbers does it: a half's lanes of 16 bits, or bytes by turns.
+fn easy?(own: mut[list[i64]]) -> bool {
+  by-turns?(borrow(own), 0, 0, 1, 0) or by-turns?(borrow(own), 0, 0, 1, 8) or
+  (lanes?(borrow(own), 2) and (all k in range(0, 16) : own[k] < 0 or own[k] / 8 == k / 8) and
+   ((all k in range(0, 8) : own[k] < 0 or own[k] == k) or (all k in range(8, 16) : own[k] < 0 or own[k] == k)));
 }
 # The low bytes of lanes that are to be low, the high that are to be low, and so on.
 fn in-four(s: ref[held::State], x: u32, own: mut[list[i64]]) -> u32 {

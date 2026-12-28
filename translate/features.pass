@@ -62,7 +62,9 @@ fn begin!(s: ref[held::State], f: ref[llvm::LLVMOpaqueValue]) -> void {
       set s.wide = target::x64?() and not(lacks(s, "avx"));
       to::needs(s.h, low, high, lacks(s, "lzcnt"), lacks(s, "popcnt"), not(target::x64?()) and not-said?(s, "lse"),
         target::x64?() and not(lacks(s, "sse4.1")), s.wide, s.wide and not(lacks(s, "avx2")),
-        target::x64?() and not(lacks(s, "bmi2")));
+        target::x64?() and not(lacks(s, "bmi2")) and not(lacks(s, "bmi")), s.wide and not(lacks(s, "avx512vl")), s.wide and not(lacks(s, "fma")),
+        # Only a function that says `strictfp` may have its floating exceptions looked at.
+        llvm::no-attribute?(llvm::LLVMGetEnumAttributeAtIndex(f, typed[u32](0xFFFFFFFF), s.numbers.attributes.strictfp)));
     };
   };
 }

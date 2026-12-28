@@ -190,8 +190,9 @@ rule fptrunc(x) when quad(x) and width == 32          => routine1("__trunctfsf2"
 rule fptrunc(x) when quad(x) and width == 64          => routine1("__trunctfdf2", out, x)
 
 # To integers: what does not fit can be anything, so a narrow one is the low end of
-# a wider one. Past 64 bits the runtime does it, which rounds toward zero.
-rule [o O in fptosi FPTOSI, fptoui FPTOUI] : o(x) when small and native-real(x) => trim(O(x, if width <= 32 then 32 else 64), width)
+# a wider one, and the last number says that it fits. Past 64 bits the runtime does it, which
+# rounds toward zero.
+rule [o O in fptosi FPTOSI, fptoui FPTOUI] : o(x) when small and native-real(x) => trim(O(x, if width <= 32 then 32 else 64, 1), width)
 rule [o in fptosi, fptoui] : o(x) when half(x)      => o:out(up(x))
 rule fptosi(x) when fp80(x) and small               => trim(to-i64(x), width)
 rule fptoui(x) when fp80(x) and small and width < 64 => trim(to-i64(x), width)

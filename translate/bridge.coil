@@ -102,10 +102,11 @@
 (defn ask-machine [(h u64) (machine (ptr u8)) (has (fnptr (cc/NativeCc::C) [(ptr u8) (ptr i8)] bool))] (-> void)
   (set! (.machine (u h)) machine) (set! (.has (u h)) has))
 ;;; The features that the function at hand has and the whole program may not.
-(defn needs [(h u64) (low u64) (high u64) (no-lzcnt bool) (no-popcnt bool) (no-updates bool) (sse41 bool) (avx bool) (avx2 bool) (bmi2 bool)] (-> void)
+(defn needs [(h u64) (low u64) (high u64) (no-lzcnt bool) (no-popcnt bool) (no-updates bool) (sse41 bool) (avx bool) (avx2 bool) (bmi2 bool) (avx512vl bool) (fma bool) (flags-unseen bool)] (-> void)
   (set! (.needs-low (f h)) low) (set! (.needs-high (f h)) high) (set! (.no-lzcnt (f h)) no-lzcnt) (set! (.no-popcnt (f h)) no-popcnt)
   (set! (.no-updates (f h)) no-updates) (set! (.sse41 (f h)) sse41) (set! (.avx (f h)) avx) (set! (.avx2 (f h)) avx2)
-  (set! (.bmi2 (f h)) bmi2))
+  (set! (.bmi2 (f h)) bmi2) (set! (.avx512vl (f h)) avx512vl) (set! (.has-fma (f h)) fma)
+  (set! (.flags-unseen (f h)) flags-unseen))
 ;;; No function of the module has anything at address 0 that it reads or writes.
 (defn nothing-at-zero [(h u64)] (-> void)
   (when (>= (.level (u h)) 2) (a64/module-nothing-at-zero! (.module (u h)))))

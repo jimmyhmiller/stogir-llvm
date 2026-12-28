@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 # The first backend that has all that translate/ asks of it: vectors of 32 bytes, shifts
 # lane by lane, BMI2, and the mends of all three. One before it would build in part, and
 # make wrong code. One after it is taken.
-needed=49b81bc4eb3d182c9a044788dccd39786e055298
+needed=a06c355a5516b7d954d265a1577fdb5d60e6f59f
 if [[ -n ${LLVM_CONFIG:-} ]]; then PATH="$(dirname "$LLVM_CONFIG"):$PATH"; export PATH; fi
 refuse() { echo "build.sh: $1" >&2; exit 1; }
 [[ -e backend/.git ]] || refuse "backend/ is no checkout of the backend: run 'git submodule update --init'"
