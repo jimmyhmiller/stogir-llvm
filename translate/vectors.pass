@@ -217,3 +217,52 @@ fn rearranged(s: ref[held::State], n: ref[held::Node], a: held::Held, b: held::H
     bind { x = held::gather(s, t, span-of(all)); } { free!(borrow(from)); free!(borrow(order)); free!(borrow(all)); x; };
   };
 }
+
+# ---------------------------------------------------------------- 512-bit AVX-512 operations
+
+fn as-zmm(s: ref[held::State], x: held::Held) -> u32 {
+  bind {
+    lo = held::emit(s, cop::OP-WJOIN, cop::T-V256, held::word-at(s, x, 0), held::word-at(s, x, 1), held::NO-WORD, 0, 0);
+    hi = held::emit(s, cop::OP-WJOIN, cop::T-V256, held::word-at(s, x, 2), held::word-at(s, x, 3), held::NO-WORD, 0, 0);
+  } { held::emit(s, cop::OP-ZJOIN, cop::T-V512, lo, hi, held::NO-WORD, 0, 0); };
+}
+fn from-zmm(s: ref[held::State], t: u32, z: u32) -> held::Held {
+  bind {
+    lo = held::emit(s, cop::OP-ZLOW, cop::T-V256, z, held::NO-WORD, held::NO-WORD, 0, 0);
+    hi = held::emit(s, cop::OP-ZHIGH, cop::T-V256, z, held::NO-WORD, held::NO-WORD, 0, 0);
+    var all = list[u32];
+  } {
+    push!(borrow(all), held::emit(s, cop::OP-WLOW, cop::T-V128, lo, held::NO-WORD, held::NO-WORD, 0, 0));
+    push!(borrow(all), held::emit(s, cop::OP-WHIGH, cop::T-V128, lo, held::NO-WORD, held::NO-WORD, 0, 0));
+    push!(borrow(all), held::emit(s, cop::OP-WLOW, cop::T-V128, hi, held::NO-WORD, held::NO-WORD, 0, 0));
+    push!(borrow(all), held::emit(s, cop::OP-WHIGH, cop::T-V128, hi, held::NO-WORD, held::NO-WORD, 0, 0));
+    bind { r = held::gather(s, t, span-of(all)); } { free!(borrow(all)); r; };
+  };
+}
+fn z-compact(s: ref[held::State], t: u32, x: held::Held, base: held::Held, bits: held::Held, layout: i64) -> held::Held {
+  from-zmm(s, t, held::emit(s, cop::OP-ZCOMPACT, cop::T-V512, as-zmm(s, x), as-zmm(s, base), held::word(s, bits), layout, 0));
+}
+fn z-table1(s: ref[held::State], t: u32, a: held::Held, order: held::Held, layout: i64) -> held::Held {
+  bind { za = as-zmm(s, a); zo = as-zmm(s, order); } {
+    from-zmm(s, t, held::emit(s, cop::OP-ZTABLE, cop::T-V512, za, zo, za, layout, 0));
+  };
+}
+fn as-ymm(s: ref[held::State], x: held::Held) -> u32 =
+  held::emit(s, cop::OP-WJOIN, cop::T-V256, held::word-at(s, x, 0), held::word-at(s, x, 1), held::NO-WORD, 0, 0);
+fn from-ymm(s: ref[held::State], t: u32, y: u32) -> held::Held {
+  bind { var all = list[u32]; } {
+    push!(borrow(all), held::emit(s, cop::OP-WLOW, cop::T-V128, y, held::NO-WORD, held::NO-WORD, 0, 0));
+    push!(borrow(all), held::emit(s, cop::OP-WHIGH, cop::T-V128, y, held::NO-WORD, held::NO-WORD, 0, 0));
+    bind { r = held::gather(s, t, span-of(all)); } { free!(borrow(all)); r; };
+  };
+}
+fn v-gather(s: ref[held::State], t: u32, p: held::Held, at: held::Held, mask: held::Held, layout: i64) -> held::Held {
+  if(held::words(s, t) == 2,
+     from-ymm(s, t, held::emit(s, cop::OP-WGATHER, cop::T-V256, held::word(s, p), as-ymm(s, at), as-ymm(s, mask), layout, 0)),
+     held::one(s, t, held::emit(s, cop::OP-VGATHER, cop::T-V128, held::word(s, p), held::word(s, at), held::word(s, mask), layout, 0)));
+}
+fn z-table2(s: ref[held::State], t: u32, a: held::Held, order: held::Held, b: held::Held, layout: i64) -> held::Held {
+  bind { za = as-zmm(s, a); zo = as-zmm(s, order); zb = as-zmm(s, b); } {
+    from-zmm(s, t, held::emit(s, cop::OP-ZTABLE, cop::T-V512, za, zo, zb, layout, 0));
+  };
+}

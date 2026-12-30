@@ -81,6 +81,10 @@ form infinite(t: type): value   => sub(sign-of(t), shl(1 as bits-of(t), fraction
 form asked-for(k: number, below: number, above: number, negative: value): value =>
   select(negative, ((k >> below) & 1) as int(1), ((k >> above) & 1) as int(1))
 rule is-fpclass(x, const k) when fp80(x) => classify(x, k)
+rule [K P in 3 ugt, 1020 ule, 504 ult, 519 uge, 516 eq, 507 ne] :
+  is-fpclass(x, const k) when (real(x) or brain(x)) and k == K => icmp(and(bitcast:bits-of(x)(x), sub(sign-of(x), 1)), infinite(x), P)
+rule [K P in 96 eq, 927 ne] :
+  is-fpclass(x, const k) when (real(x) or brain(x)) and k == K => icmp(and(bitcast:bits-of(x)(x), sub(sign-of(x), 1)), 0, P)
 rule is-fpclass(x, const k) when real(x) or brain(x) =>
   all = bitcast:bits-of(x)(x) ; least = shl(1 as bits-of(x), fraction(x)) ; most = infinite(x) ;
   size = and(all, sub(sign-of(x), 1)) ; negative = icmp(all, 0, slt) ;

@@ -102,10 +102,16 @@
 (defn ask-machine [(h u64) (machine (ptr u8)) (has (fnptr (cc/NativeCc::C) [(ptr u8) (ptr i8)] bool))] (-> void)
   (set! (.machine (u h)) machine) (set! (.has (u h)) has))
 ;;; The features that the function at hand has and the whole program may not.
-(defn needs [(h u64) (low u64) (high u64) (no-lzcnt bool) (no-popcnt bool) (no-updates bool) (sse41 bool) (avx bool) (avx2 bool) (bmi2 bool) (avx512vl bool) (fma bool) (flags-unseen bool)] (-> void)
+(defn needs [(h u64) (low u64) (high u64) (no-lzcnt bool) (no-popcnt bool) (no-updates bool)
+             (sse41 bool) (avx bool) (avx2 bool) (bmi2 bool) (avx512f bool) (avx512 bool)
+             (avx512bitalg bool) (avx512vbmi bool) (avx512vbmi2 bool) (gfni bool)
+             (avx512vpopcntdq bool) (avx512vnni bool) (avx512vl bool) (fma bool) (flags-unseen bool)] (-> void)
   (set! (.needs-low (f h)) low) (set! (.needs-high (f h)) high) (set! (.no-lzcnt (f h)) no-lzcnt) (set! (.no-popcnt (f h)) no-popcnt)
   (set! (.no-updates (f h)) no-updates) (set! (.sse41 (f h)) sse41) (set! (.avx (f h)) avx) (set! (.avx2 (f h)) avx2)
-  (set! (.bmi2 (f h)) bmi2) (set! (.avx512vl (f h)) avx512vl) (set! (.has-fma (f h)) fma)
+  (set! (.bmi2 (f h)) bmi2) (set! (.avx512f (f h)) avx512f) (set! (.avx512 (f h)) avx512)
+  (set! (.avx512bitalg (f h)) avx512bitalg) (set! (.avx512vbmi (f h)) avx512vbmi) (set! (.avx512vbmi2 (f h)) avx512vbmi2)
+  (set! (.gfni (f h)) gfni) (set! (.avx512vpopcntdq (f h)) avx512vpopcntdq) (set! (.avx512vnni (f h)) avx512vnni)
+  (set! (.avx512vl (f h)) avx512vl) (set! (.has-fma (f h)) fma)
   (set! (.flags-unseen (f h)) flags-unseen))
 ;;; No function of the module has anything at address 0 that it reads or writes.
 (defn nothing-at-zero [(h u64)] (-> void)

@@ -24,6 +24,21 @@ fn word!(x: i64, out: mut[list[u8]]) -> void { for k in range(0, 4) { push!(borr
 # words are in the registers `in` names one after another, and the result's in those
 # of `out`, where others may follow that it writes as well.
 fn machine-code(s: ref[held::State], n: ref[held::Node], code: String, in: String, out: String) -> held::Held { code-with(s, n, code, 0, in, out); }
+# Like machine-code, when the instruction produces one 256-bit vector in `out` that is split into two 128-bit words.
+fn wide-code(s: ref[held::State], n: ref[held::Node], code: String, in: String, out: String) -> held::Held {
+  bind { var given = list[u32]; var bytes = list[u8]; wanted = names-in(in); var k = 0; } {
+    while(len(given) < wanted) {
+      bind { x = held::operand(s, n, k); } { for j in range(0, held::words(s, x.type)) { push!(borrow(given), held::word-at(s, x, j)); }; };
+      set k = k + 1;
+    };
+    bytes!(code, 0, borrow(bytes));
+    bind { made = placed(s, borrow(given), borrow(bytes), in, cop::T-V256, out); var all = list[u32]; } {
+      push!(borrow(all), held::emit(s, cop::OP-WLOW, cop::T-V128, made, held::NO-WORD, held::NO-WORD, 0, 0));
+      push!(borrow(all), held::emit(s, cop::OP-WHIGH, cop::T-V128, made, held::NO-WORD, held::NO-WORD, 0, 0));
+      bind { x = held::gather(s, n.type, span-of(all)); } { free!(borrow(given)); free!(borrow(bytes)); free!(borrow(all)); x; };
+    };
+  };
+}
 fn code-with(s: ref[held::State], n: ref[held::Node], code: String, number: i64, in: String, out: String) -> held::Held {
   bind { var given = list[u32]; var bytes = list[u8]; wanted = names-in(in); count = held::words(s, n.type); var k = 0; } {
     while(len(given) < wanted) {

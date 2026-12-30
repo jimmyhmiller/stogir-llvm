@@ -358,7 +358,7 @@ op ptestc "llvm.x86.sse41.ptestc llvm.x86.avx.ptestc.256" (x, y)
 op lanes-at "llvm.x86.avx2.permd llvm.x86.avx2.permps" (x, at)
 op vmaskload "llvm.x86.avx.maskload.ps llvm.x86.avx.maskload.ps.256 llvm.x86.avx.maskload.pd llvm.x86.avx.maskload.pd.256 llvm.x86.avx2.maskload.d llvm.x86.avx2.maskload.d.256 llvm.x86.avx2.maskload.q llvm.x86.avx2.maskload.q.256" (p, mask)
 op vmaskstore "llvm.x86.avx.maskstore.ps llvm.x86.avx.maskstore.ps.256 llvm.x86.avx.maskstore.pd llvm.x86.avx.maskstore.pd.256 llvm.x86.avx2.maskstore.d llvm.x86.avx2.maskstore.d.256 llvm.x86.avx2.maskstore.q llvm.x86.avx2.maskstore.q.256" (p, mask, x) : nothing
-op vgather "llvm.x86.avx2.gather.d.ps llvm.x86.avx2.gather.d.ps.256 llvm.x86.avx2.gather.d.d llvm.x86.avx2.gather.d.d.256 llvm.x86.avx2.gather.q.pd llvm.x86.avx2.gather.q.pd.256 llvm.x86.avx2.gather.q.q llvm.x86.avx2.gather.q.q.256" (x, p, at, mask, scale) piecewise
+op vgather "llvm.x86.avx2.gather.d.ps llvm.x86.avx2.gather.d.ps.256 llvm.x86.avx2.gather.d.d llvm.x86.avx2.gather.d.d.256 llvm.x86.avx2.gather.q.pd llvm.x86.avx2.gather.q.pd.256 llvm.x86.avx2.gather.q.q llvm.x86.avx2.gather.q.q.256" (x, p, at, mask, scale)
 op pternlog "llvm.x86.avx512.pternlog.d.128 llvm.x86.avx512.pternlog.d.256 llvm.x86.avx512.pternlog.d.512 llvm.x86.avx512.pternlog.q.128 llvm.x86.avx512.pternlog.q.256 llvm.x86.avx512.pternlog.q.512" (x, y, z, which) piecewise
 op x86-lddqu "llvm.x86.sse3.ldu.dq llvm.x86.avx.ldu.dq.256" (p)
 op rcpps "llvm.x86.sse.rcp.ps llvm.x86.avx.rcp.ps.256" (x) piecewise
@@ -439,3 +439,4 @@ op gf2p8affineinvqb "llvm.x86.vgf2p8affineinvqb.128 llvm.x86.vgf2p8affineinvqb.2
 op compress-bytes "llvm.x86.avx512.mask.compress.v64i8" (x, y, mask)
 op compress-by 209 (x, y, bits)
 op bytes-anywhere "llvm.x86.avx512.permvar.qi.512" (x, at)
+op qwords-from-two "llvm.x86.avx512.vpermi2var.q.512" (x, at, y)

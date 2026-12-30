@@ -4,8 +4,13 @@
 # and are said by their bytes as the manual has them (machine.pass).
 
 given machine-code(n: node, code: name, in: name, out: name): value in stogir-llvm.machine
+given wide-code(n: node, code: name, in: name, out: name): value in stogir-llvm.machine
 given code-with(n: node, code: name, number: number, in: name, out: name): value in stogir-llvm.machine
 given lane-taken(x: value, k: number): value in stogir-llvm.vectors
+given z-compact(t: type, x: value, base: value, bits: value, layout: number): value in stogir-llvm.vectors
+given z-table1(t: type, a: value, order: value, layout: number): value in stogir-llvm.vectors
+given z-table2(t: type, a: value, order: value, b: value, layout: number): value in stogir-llvm.vectors
+given v-gather(t: type, p: value, at: value, mask: value, layout: number): value in stogir-llvm.vectors
 given registers-loaded(n: node, count: number): value in stogir-llvm.structures
 
 # ---- of no value, or of memory
@@ -33,9 +38,9 @@ rule [o C in rdrand-16 "66 0F C7 F0 0F 92 C1 0F B6 C9 0F B7 C0", rdrand-32 "0F C
 # A carry comes in as any number but zero, which less one has one.
 rule [o C in addcarry-32 "80 C1 FF 11 D0 0F 92 C1 0F B6 C9", addcarry-64 "80 C1 FF 48 11 D0 0F 92 C1 0F B6 C9",
       subborrow-32 "80 C1 FF 19 D0 0F 92 C1 0F B6 C9", subborrow-64 "80 C1 FF 48 19 D0 0F 92 C1 0F B6 C9"] : o(_, _, _) => machine-code(node, C, "cx ax dx", "cx ax")
-rule [o C in bmi-bextr-32 "C4 E2 70 F7 C0", bmi-bextr-64 "C4 E2 F0 F7 C0", bmi-bzhi-32 "C4 E2 70 F5 C0", bmi-bzhi-64 "C4 E2 F0 F5 C0",
-      sse42-crc32-32-8 "F2 0F 38 F0 C1", sse42-crc32-32-16 "66 F2 0F 38 F1 C1", sse42-crc32-32-32 "F2 0F 38 F1 C1", sse42-crc32-64-64 "F2 48 0F 38 F1 C1"] :
+rule [o C in bmi-bextr-32 "C4 E2 70 F7 C0", bmi-bextr-64 "C4 E2 F0 F7 C0", bmi-bzhi-32 "C4 E2 70 F5 C0", bmi-bzhi-64 "C4 E2 F0 F5 C0"] :
   o(_, _) => machine-code(node, C, "ax cx", "ax")
+rule [o M in sse42-crc32-32-8 4, sse42-crc32-32-16 5, sse42-crc32-32-32 6, sse42-crc32-64-64 7] : o(s, x) => CRC32(s, x, M)
 rule [o C in pdep "C4 E2 7B F5 C1", pext "C4 E2 7A F5 C1"] : o(_, _) when width == 32 => machine-code(node, C, "ax cx", "ax")
 rule [o C in pdep "C4 E2 FB F5 C1", pext "C4 E2 FA F5 C1"] : o(_, _) when width == 64 => machine-code(node, C, "ax cx", "ax")
 rule tbm-bextri(x, const n) when (n & 255) >= width => 0
@@ -67,6 +72,8 @@ form set-low(x, y, w)                      => SIMD2(x, y, 0x210)
 rule x86-cmp-low(x, y, const n) when (n & 31) < 8 => SIMD2(x, y, 0x10C2 | low-op(width(x), 0) | ((n & 31) << 13))
 rule x86-cmp-low(x, y, const n)         => set-low(x, compared(x, y, width(x), n & 31), width(x))
 rule [o P in comieq oeq, comineq une, comilt olt, comile ole, comigt ogt, comige oge] : o(x, y) => zext:out(fcmp(lane-taken(x, 0), lane-taken(y, 0), P))
+rule [o C in cvtss2si "C5 FA 2D C0", cvttss2si "C5 FA 2C C0", cvtsd2si "C5 FB 2D C0", cvttsd2si "C5 FB 2C C0"] : o(_) when width == 32 and not lacks("avx") => machine-code(node, C, "xmm0", "ax")
+rule [o C in cvtss2si "C4 E1 FA 2D C0", cvttss2si "C4 E1 FA 2C C0", cvtsd2si "C4 E1 FB 2D C0", cvttsd2si "C4 E1 FB 2C C0"] : o(_) when not lacks("avx") => machine-code(node, C, "xmm0", "ax")
 rule [o C in cvtss2si "F3 0F 2D C0", cvttss2si "F3 0F 2C C0", cvtsd2si "F2 0F 2D C0", cvttsd2si "F2 0F 2C C0"] : o(_) when width == 32 => machine-code(node, C, "xmm0", "ax")
 rule [o C in cvtss2si "F3 48 0F 2D C0", cvttss2si "F3 48 0F 2C C0", cvtsd2si "F2 48 0F 2D C0", cvttsd2si "F2 48 0F 2C C0"] : o(_) => machine-code(node, C, "xmm0", "ax")
 rule cvtsd2ss(x, y)                     => SIMD2(x, y, 0x35A)
@@ -94,6 +101,8 @@ rule fpext(x) when lone(x, 16) and lone(out, 64) => fpext:out(fpext:float(32)(x)
 rule fpext(x) when lone(x, 16) and lone(out, 32) and lacks("f16c") => routine1("__extendhfsf2", out, x)
 rule fpext(x) when lone(x, 16) and lone(out, 32)   => machine-code(node, "66 0F 6E C0 C4 E2 79 13 C0", "ax", "xmm0")
 form register-of(t: type, w: number): test => whole-any(t) and width(t) == w and lanes(t) <= 4
+rule fpext(x) when whole-any(x) and width(x) == 16 and lanes(x) == 8 and whole-any(out) and width(out) == 32 and not lacks("f16c") and not lacks("avx") =>
+  wide-code(node, "C4 E2 7D 13 C0", "xmm0", "ymm0")
 rule fpext(x) when register-of(x, 16) and register-of(out, 32) and not lacks("f16c")   => machine-code(node, "C4 E2 79 13 C0", "xmm0", "xmm0")
 rule fptrunc(x) when register-of(x, 32) and register-of(out, 16) and not lacks("f16c") => machine-code(node, "C4 E3 79 1D C0 04", "xmm0", "xmm0")
 rule fptrunc(x) when lone(x, 64) and lone(out, 16) => routine1("__truncdfhf2", out, x)
@@ -135,9 +144,13 @@ rule [o O in shl-lanes 0x47, lshr-lanes 0x45, ashr-lanes 0x46] : o(x, n) => SIMD
 rule blendv(x, y, at)                   => select(icmp(whole-bits(at), 0, slt), y, x)
 form upper-half(x: value): value         => last-lanes(x, lanes(x) / 2)
 form lower-half(x: value): value         => first-lanes(x, lanes(x) / 2)
+rule movmsk(x) when words(x) == 2 and width(x) == 32 =>
+  trunc:out(VSIGNS8(SIMD2(SIMD2(lower-half(x), upper-half(x), 0x16B), each-half(0), 0x163)) as int(64))
 rule movmsk(x) when words(x) == 2        => or(movmsk:out(lower-half(x)), shl(movmsk:out(upper-half(x)), lanes(x) / 2))
 rule movmsk(x) when width(x) == 8        => trunc:out(VSIGNS8(x) as int(64))
-rule movmsk(x) when width(x) == 32       => machine-code(node, "0F 50 C0", "xmm0", "ax")
+rule movmsk(x) when width(x) == 32       =>
+  trunc:out(VSIGNS8(SIMD2(SIMD2(x, each-half(0), 0x16B), each-half(0), 0x163)) as int(64))
+rule movmsk(x) when not lacks("avx")     => machine-code(node, "C5 F9 50 C0", "xmm0", "ax")
 rule movmsk(x)                           => machine-code(node, "66 0F 50 C0", "xmm0", "ax")
 # One of eight lanes for each: of the four it is among, and of those halves the one its third bit says.
 form lanes-of-four(x: value, at: value): value => SIMD-ON2(x, x, at, in38(0x0C)) as x
@@ -150,9 +163,9 @@ rule vmaskload(_, _)                     => machine-code(node, "C4 E2 71 2D 00",
 rule vmaskstore(p, m, x) when words(m) == 2 => vmaskstore(p, lower-half(m), lower-half(x)) ; vmaskstore(ADD(p, 16) as p, upper-half(m), upper-half(x)) ; nothing
 rule vmaskstore(_, m, _) when width(m) == 32 => machine-code(node, "C4 E2 71 2E 00", "ax xmm1 xmm0", "") ; nothing
 rule vmaskstore(_, _, _)                 => machine-code(node, "C4 E2 71 2F 00", "ax xmm1 xmm0", "") ; nothing
-form index-by(n: number): number         => 8 | (if n == 1 then 0 else if n == 2 then 0x40 else if n == 4 then 0x80 else 0xC0)
-rule vgather(_, _, _, _, const n) when width == 32 => code-with(node, "C4 E2 69 92 04 n", index-by(n), "xmm0 ax xmm1 xmm2", "xmm0 xmm2")
-rule vgather(_, _, _, _, const n)        => code-with(node, "C4 E2 E9 93 04 n", index-by(n), "xmm0 ax xmm1 xmm2", "xmm0 xmm2")
+form gather-scale(n: number): number     => if n == 1 then 0 else if n == 2 then 1 else if n == 4 then 2 else 3
+form gather-layout(w: number, n: number): number => (if w == 64 then 4 else 0) + gather-scale(n)
+rule vgather(x, p, at, mask, const n)    => blendv:out(x, v-gather(out, p, at, mask, gather-layout(width, n)), mask)
 rule phminposuw(x)                      => SIMD1(x, in38(0x41))
 rule mpsadbw(x, y, const n)             => SIMD2(x, y, in3A(0x42, n))
 rule vpermilps(x, at)                   => SIMD-ON2(x, x, at, in38(0x0C))
@@ -196,12 +209,9 @@ rule [o O in x86-sha1nexte 0xC8, x86-sha1msg1 0xC9, x86-sha1msg2 0xCA, x86-sha25
 rule x86-sha1rnds4(x, y, const n)       => SIMD2(x, y, 0x18CC | (n << 13))
 rule x86-sha256rnds2(_, _, _)           => machine-code(node, "0F 38 CB CA", "xmm1 xmm2 xmm0", "xmm1")
 
-# ---- sixty-four bytes, as four registers put together in one of AVX-512's own (zmm16 to zmm19), which nothing else is in
+# ---- sixty-four bytes: native AVX-512 operations
 rule compress-bytes(x, y, bitcast(b)) when not lacks("avx512vbmi2") and scalar(b) => compress-by:out(x, y, b)
 rule compress-bytes(x, y, m) when not lacks("avx512vbmi2") => compress-by:out(x, y, bitcast:int(64)(m))
-rule compress-by(_, _, _)                =>
-  machine-code(node, "C4 E1 FB 92 C8 62 E3 7D 28 38 C1 01 62 E3 6D 28 38 CB 01 62 A3 FD 40 3A C1 01 62 E3 5D 28 38 D5 01 62 E3 4D 28 38 DF 01 62 A3 ED 40 3A D3 01 62 A2 7D 49 63 C2 62 B1 FD 08 6F C2 62 E3 7D 48 39 D1 01 62 E3 7D 48 39 D2 02 62 E3 7D 48 39 D3 03",
-               "xmm0 xmm1 xmm2 xmm3 xmm4 xmm5 xmm6 xmm7 ax", "xmm0 xmm1 xmm2 xmm3")
-rule bytes-anywhere(_, _) when not lacks("avx512vbmi") =>
-  machine-code(node, "62 E3 7D 28 38 C1 01 62 E3 6D 28 38 CB 01 62 A3 FD 40 3A C1 01 62 E3 5D 28 38 D5 01 62 E3 4D 28 38 DF 01 62 A3 ED 40 3A D3 01 62 A2 6D 40 8D C0 62 B1 FD 08 6F C0 62 E3 7D 48 39 C1 01 62 E3 7D 48 39 C2 02 62 E3 7D 48 39 C3 03",
-               "xmm0 xmm1 xmm2 xmm3 xmm4 xmm5 xmm6 xmm7", "xmm0 xmm1 xmm2 xmm3")
+rule compress-by(x, y, bits) when not lacks("avx512vbmi2") => z-compact(out, x, y, bits, 0)
+rule bytes-anywhere(x, at) when not lacks("avx512vbmi") => z-table1(out, x, at, 0)
+rule qwords-from-two(x, at, y) when not lacks("avx512f") => z-table2(out, x, at, y, 3)
