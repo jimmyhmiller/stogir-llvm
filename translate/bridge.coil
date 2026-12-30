@@ -506,8 +506,8 @@
   (asm/reloc! (a h) sect off symbol objects/FAR-IN-THREAD-X64 0))
 (defn each-threads? [(h u64) (symbol u32)] (-> bool)
   (and (< (cast i64 symbol) (len (.vis (u h)))) (!= (& (get (.vis (u h)) (cast i64 symbol)) (cast u8 objects/THREADS)) (: 0 u8))))
-;;; Every function of the unit has a frame record, for who walks the stack by them.
-(defn keep-frames [(h u64)] (-> void) (set! (.keep-frame-pointer (a h)) true))
+;;; This function asks for a frame record, for who walks the stack by them.
+(defn keep-frames [(h u64)] (-> void) (set! (.keeps-record (f h)) true))
 ;;; Nobody asks for a frame record of the function begun, as nobody does who says nothing of it.
 (defn omit-record [(h u64)] (-> void) (set! (.omits-record (f h)) true))
 ;;; The function begun may be what a library routine is made of.
